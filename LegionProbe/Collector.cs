@@ -51,6 +51,12 @@ internal sealed class Collector
             Console.ResetColor();
             Console.WriteLine("Install PawnIO (https://pawnio.eu) and put LpcIO.bin from PawnIO.Modules in");
             Console.WriteLine(@"C:\Program Files\PawnIO\  (Legion Fan Controller can install both for you), then run this again as Administrator.");
+            // The elevated copy runs in its own window: without this it closes before the message can be read.
+            if (!o.Yes)
+            {
+                Console.WriteLine("\nPress Enter to close.");
+                Console.ReadLine();
+            }
             return 2;
         }
 
