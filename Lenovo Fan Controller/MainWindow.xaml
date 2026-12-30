@@ -24,8 +24,44 @@
             </Grid>
         </Border>
 
+        <!-- Settings slide over the main content from the left; clicking the dimmed
+             strip on the right (or Esc) closes it without saving. -->
+        <SplitView x:Name="SettingsSplitView" Grid.Row="1"
+                   DisplayMode="Overlay" PanePlacement="Left"
+                   IsPaneOpen="False" OpenPaneLength="640"
+                   PaneBackground="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                   LightDismissOverlayMode="On"
+                   SizeChanged="SettingsSplitView_SizeChanged"
+                   PaneClosed="SettingsSplitView_PaneClosed">
+            <SplitView.Pane>
+                <Grid Padding="24,16,24,16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Grid Grid.Row="0" Margin="0,0,0,12">
+                        <TextBlock Text="Settings" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <Button HorizontalAlignment="Right" Width="36" Height="36" Padding="0" CornerRadius="6"
+                                Background="Transparent" BorderThickness="0" Click="SettingsCancel_Click">
+                            <FontIcon Glyph="&#xE711;" FontSize="14"/>
+                            <ToolTipService.ToolTip>
+                                <ToolTip Content="Close without saving"/>
+                            </ToolTipService.ToolTip>
+                        </Button>
+                    </Grid>
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="0,0,12,0">
+                        <StackPanel x:Name="SettingsHost" Spacing="4" MaxWidth="560" HorizontalAlignment="Left"/>
+                    </ScrollViewer>
+                    <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8" Margin="0,16,0,0">
+                        <Button Content="Save" Style="{StaticResource AccentButtonStyle}" MinWidth="110" Click="SettingsSave_Click"/>
+                        <Button Content="Cancel" MinWidth="110" Click="SettingsCancel_Click"/>
+                    </StackPanel>
+                </Grid>
+            </SplitView.Pane>
+
         <!-- Main Content Area -->
-        <Grid Grid.Row="1" Margin="12">
+        <Grid Margin="12">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
@@ -321,6 +357,7 @@
                                    IsActive="True"/>
             </Grid>
         </Grid>
+        </SplitView>
 
         <!-- System Tray Icon -->
         <tb:TaskbarIcon

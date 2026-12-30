@@ -540,100 +540,105 @@ namespace Lenovo_Fan_Controller
                 Logger.Warn($"Exit: power mode round-trip failed ({PowerModeHelper.LastError}); press Fn+Q once to restore the stock table");
         }
 
-        private async void SettingsButton_Click(object sender, RoutedEventArgs e)
+        // Applies the values currently shown in the settings pane; set each time it opens.
+        private Action? _applySettings;
+
+        private void SettingsButton_Click(object sender, RoutedEventArgs e)
         {
-            await ShowSettingsDialog();
+            if (SettingsSplitView.IsPaneOpen)
+            {
+                SettingsSplitView.IsPaneOpen = false;
+                return;
+            }
+            BuildSettingsPane();
+            SettingsSplitView.IsPaneOpen = true;
         }
 
-        private async Task ShowSettingsDialog()
+        private void SettingsSave_Click(object sender, RoutedEventArgs e)
         {
-            var startMinimizedCheckBox = new CheckBox
+            var apply = _applySettings;
+            _applySettings = null;
+            SettingsSplitView.IsPaneOpen = false;
+            apply?.Invoke();
+        }
+
+        private void SettingsCancel_Click(object sender, RoutedEventArgs e)
+        {
+            _applySettings = null;
+            SettingsSplitView.IsPaneOpen = false;
+        }
+
+        // Light dismiss (click outside / Esc) counts as cancel, like the old dialog.
+        private void SettingsSplitView_PaneClosed(SplitView sender, object args) => _applySettings = null;
+
+        // Pane covers ~80% of the window and leaves the rest of the app visible behind it.
+        private void SettingsSplitView_SizeChanged(object sender, SizeChangedEventArgs e) =>
+            SettingsSplitView.OpenPaneLength = Math.Max(320, e.NewSize.Width * 0.8);
+
+        private TextBlock SettingsHeader(string text) => new TextBlock
+        {
+            Text = text,
+            FontSize = 14,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Margin = new Thickness(0, 16, 0, 4)
+        };
+
+        /// <summary>A checkbox with a one-line hint under it (instead of a long tooltip).</summary>
+        private StackPanel SettingsOption(CheckBox box, string? hint)
+        {
+            box.Margin = new Thickness(0);
+            var panel = new StackPanel { Margin = new Thickness(0, 2, 0, 6), Visibility = box.Visibility };
+            panel.Children.Add(box);
+            if (!string.IsNullOrEmpty(hint))
             {
-                Content = "Start Minimized to Tray",
-                IsChecked = SettingsManager.GetStartMinimized(),
-                Margin = new Thickness(0, 0, 0, 12),
-                Opacity = 1
+                panel.Children.Add(new TextBlock
+                {
+                    Text = hint,
+                    FontSize = 12,
+                    TextWrapping = TextWrapping.Wrap,
+                    Foreground = Application.Current.Resources["TextFillColorSecondaryBrush"] as Brush,
+                    Margin = new Thickness(28, -4, 0, 0)
+                });
+            }
+            return panel;
+        }
+
+        private void BuildSettingsPane()
+        {
+            var warnBrush = new SolidColorBrush(Microsoft.UI.Colors.OrangeRed);
+
+            var startMinimizedCheckBox = new CheckBox { Content = "Start minimized to tray", IsChecked = SettingsManager.GetStartMinimized() };
+            var allowResizingCheckBox = new CheckBox { Content = "Allow window resizing", IsChecked = SettingsManager.GetAllowResizing() };
+
+            var lockPointsCheckBox = new CheckBox { Content = "Lock curve points", IsChecked = SettingsManager.GetLockPoints() };
+            var enableSafeguardsCheckBox = new CheckBox { Content = "Safeguards", IsChecked = SettingsManager.GetEnableSafeguards() };
+            var separateFansCheckBox = new CheckBox { Content = "Separate GPU fan speed", IsChecked = SettingsManager.GetSeparateFanCurves() };
+            var hysteresisBox = new NumberBox
+            {
+                Header = "Ramp-down offset (°C)",
+                Value = currentConfig.Hysteresis == 0 ? 3 : currentConfig.Hysteresis,
+                Minimum = 1,
+                Maximum = 8,
+                SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                MinWidth = 160,
+                Margin = new Thickness(0, 4, 0, 0)
             };
 
-            var unlockMaxRpmCheckBox = new CheckBox
-            {
-                Content = "Unlock Max RPM ⚠️",
-                IsChecked = SettingsManager.GetUnlockMaxRpm(),
-                Margin = new Thickness(0, 0, 0, 4),
-                Foreground = new SolidColorBrush(Microsoft.UI.Colors.OrangeRed)
-            };
+            var curveWatchdogCheckBox = new CheckBox { Content = "Keep my curve applied", IsChecked = SettingsManager.GetCurveWatchdog() };
+            var handBackCheckBox = new CheckBox { Content = "Give fans back to Lenovo on exit", IsChecked = SettingsManager.GetHandBackOnExit() };
 
-
-            var lockPointsCheckBox = new CheckBox
-            {
-                Content = "Lock Fan Curve Points (Prevent Add/Remove)",
-                IsChecked = SettingsManager.GetLockPoints(),
-                Margin = new Thickness(0, 0, 0, 12)
-            };
-
-            var enableSafeguardsCheckBox = new CheckBox
-            {
-                Content = "Enable Safeguards",
-                IsChecked = SettingsManager.GetEnableSafeguards(),
-                Margin = new Thickness(0, 0, 0, 12)
-            };
-
-            var allowResizingCheckBox = new CheckBox
-            {
-                Content = "Allow Window Resizing",
-                IsChecked = SettingsManager.GetAllowResizing(),
-                Margin = new Thickness(0, 0, 0, 12)
-            };
-
-            var curveWatchdogCheckBox = new CheckBox
-            {
-                Content = "Re-apply fan curve if the firmware resets it",
-                IsChecked = SettingsManager.GetCurveWatchdog(),
-                Margin = new Thickness(0, 0, 0, 12)
-            };
-            ToolTipService.SetToolTip(curveWatchdogCheckBox,
-                "Every few seconds, reads the fan table back from the EC. If sleep/hibernate, Fn+Q, " +
-                "Vantage, Legion Toolkit or the firmware replaced it, your curve is applied again.");
-
-            var separateFansCheckBox = new CheckBox
-            {
-                Content = "Separate GPU fan speed",
-                IsChecked = SettingsManager.GetSeparateFanCurves(),
-                Margin = new Thickness(0, 0, 0, 12)
-            };
-            ToolTipService.SetToolTip(separateFansCheckBox,
-                "Lets the GPU curve set its own fan RPM per point. Both fans still step through the same " +
-                "points together, whichever of CPU / GPU / heatsink temperature crosses its threshold first.");
-
-            var handBackCheckBox = new CheckBox
-            {
-                Content = "On exit, give fan control back to Lenovo",
-                IsChecked = SettingsManager.GetHandBackOnExit(),
-                Margin = new Thickness(0, 0, 0, 12)
-            };
-            ToolTipService.SetToolTip(handBackCheckBox,
-                "When you exit from the tray, briefly switches power mode and back so the firmware reloads its stock " +
-                "fan table. Keeps other tools (LegionFanControl, Vantage) working after this app closes.");
-
+            var unlockMaxRpmCheckBox = new CheckBox { Content = "Unlock max RPM ⚠️", IsChecked = SettingsManager.GetUnlockMaxRpm(), Foreground = warnBrush };
+            bool knownChip = _ecChipId.HasValue && ECUtils.IsKnownCompatibleChip(_ecChipId.Value);
             var allowUnknownEcCheckBox = new CheckBox
             {
                 Content = "Allow fan writes on an unrecognized EC ⚠️",
                 IsChecked = SettingsManager.GetAllowUnknownEc(),
-                Margin = new Thickness(0, 0, 0, 4),
-                Foreground = new SolidColorBrush(Microsoft.UI.Colors.OrangeRed),
-                Visibility = _ecChipId.HasValue && ECUtils.IsKnownCompatibleChip(_ecChipId.Value)
-                    ? Visibility.Collapsed : Visibility.Visible
+                Foreground = warnBrush,
+                Visibility = knownChip ? Visibility.Collapsed : Visibility.Visible
             };
-            ToolTipService.SetToolTip(allowUnknownEcCheckBox,
-                $"EC chip {(_ecChipId.HasValue ? $"0x{_ecChipId:X4}" : "unreadable")} is not a known Gen 5/6 controller. " +
-                "Only enable this if you know your model uses the same fan table addresses.");
 
-            var openLogsButton = new HyperlinkButton
-            {
-                Content = "Open log folder",
-                Padding = new Thickness(0),
-                Margin = new Thickness(0, 4, 0, 0)
-            };
+            var openLogsButton = new HyperlinkButton { Content = "Open log folder", Padding = new Thickness(0), Margin = new Thickness(0, 12, 0, 0) };
             openLogsButton.Click += (s, e) =>
             {
                 try
@@ -644,55 +649,39 @@ namespace Lenovo_Fan_Controller
                 catch (Exception ex) { Logger.Error("Open log folder failed", ex); }
             };
 
-            var hysteresisLabel = new TextBlock
+            string chipText = _ecChipId.HasValue ? $"0x{_ecChipId:X4}" : "unreadable";
+            var host = SettingsHost;
+            host.Children.Clear();
+
+            var general = SettingsHeader("General");
+            general.Margin = new Thickness(0, 0, 0, 4);
+            host.Children.Add(general);
+            host.Children.Add(SettingsOption(startMinimizedCheckBox, null));
+            host.Children.Add(SettingsOption(allowResizingCheckBox, null));
+
+            host.Children.Add(SettingsHeader("Fan curve"));
+            host.Children.Add(SettingsOption(lockPointsCheckBox, "Stops dragging, adding and removing points."));
+            host.Children.Add(SettingsOption(enableSafeguardsCheckBox, "Last point and anything over 80 °C stay at 2000 RPM or more."));
+            host.Children.Add(SettingsOption(separateFansCheckBox, "GPU curve sets its own RPM. Both fans still change step together."));
+            host.Children.Add(hysteresisBox);
+            host.Children.Add(new TextBlock
             {
-                Text = "Temperature Hysteresis (Ramp Down Offset):",
-                Margin = new Thickness(0, 8, 0, 4),
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
-            };
+                Text = "Fans slow down this many degrees below each step. Default 3.",
+                FontSize = 12,
+                Foreground = Application.Current.Resources["TextFillColorSecondaryBrush"] as Brush,
+                Margin = new Thickness(0, 4, 0, 0)
+            });
 
-            var hysteresisBox = new NumberBox
-            {
-                Value = currentConfig.Hysteresis == 0 ? 3 : currentConfig.Hysteresis,
-                Minimum = 1,
-                Maximum = 8,
-                SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
-                Header = "Offset in °C (Default is 3)"
-            };
+            host.Children.Add(SettingsHeader("Firmware"));
+            host.Children.Add(SettingsOption(curveWatchdogCheckBox, "Re-applies it after sleep, Fn+Q or another app resets the fans."));
+            host.Children.Add(SettingsOption(handBackCheckBox, "Restores the stock curve so other tools keep working."));
 
-            var stackPanel = new StackPanel
-            {
-                Spacing = 8,
-                Padding = new Thickness(4)
-            };
+            host.Children.Add(SettingsHeader("Advanced"));
+            host.Children.Add(SettingsOption(unlockMaxRpmCheckBox, $"Raises the limit from {SettingsManager.NormalMaxRpm} to {SettingsManager.UnlockedMaxRpm} RPM."));
+            host.Children.Add(SettingsOption(allowUnknownEcCheckBox, $"EC {chipText} isn't a known Gen 5/6 chip. Only if you know the addresses match."));
+            host.Children.Add(openLogsButton);
 
-            stackPanel.Children.Add(startMinimizedCheckBox);
-            stackPanel.Children.Add(lockPointsCheckBox);
-            stackPanel.Children.Add(enableSafeguardsCheckBox);
-            stackPanel.Children.Add(allowResizingCheckBox);
-            stackPanel.Children.Add(curveWatchdogCheckBox);
-            stackPanel.Children.Add(separateFansCheckBox);
-            stackPanel.Children.Add(handBackCheckBox);
-            stackPanel.Children.Add(hysteresisLabel);
-            stackPanel.Children.Add(hysteresisBox);
-            stackPanel.Children.Add(new MenuFlyoutSeparator { Margin = new Thickness(0, 12, 0, 12) });
-            stackPanel.Children.Add(unlockMaxRpmCheckBox);
-            stackPanel.Children.Add(allowUnknownEcCheckBox);
-            stackPanel.Children.Add(openLogsButton);
-
-            var dialog = new ContentDialog
-            {
-                Title = "Settings",
-                Content = stackPanel,
-                PrimaryButtonText = "Save",
-                CloseButtonText = "Cancel",
-                DefaultButton = ContentDialogButton.Primary,
-                XamlRoot = this.Content?.XamlRoot
-            };
-
-            var result = await ShowDialogSerializedAsync(dialog);
-
-            if (result == ContentDialogResult.Primary)
+            _applySettings = () =>
             {
                 bool maxRpmChanged = SettingsManager.GetUnlockMaxRpm() != (unlockMaxRpmCheckBox.IsChecked == true);
                 bool startMinimizedChanged = SettingsManager.GetStartMinimized() != (startMinimizedCheckBox.IsChecked == true);
@@ -772,7 +761,7 @@ namespace Lenovo_Fan_Controller
                 CheckStartupStatus();
                 DrawFanCurve();
                 SaveConfig();
-            }
+            };
         }
 
         private void UpdatePointButtonsState()
