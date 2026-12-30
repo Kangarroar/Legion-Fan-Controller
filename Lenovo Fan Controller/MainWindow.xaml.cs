@@ -56,6 +56,7 @@ namespace Lenovo_Fan_Controller
         private bool _lastApplyWasRestore;
         private int _watchdogMismatchStreak;
         private bool _watchdogJustReapplied;
+        private bool _watchdogDisabled;
         private bool _isSwitchingProfile;
         private readonly Queue<DateTime> _watchdogReapplyTimes = new Queue<DateTime>();
 
@@ -407,6 +408,42 @@ namespace Lenovo_Fan_Controller
         {
             CheckStartupStatus();
             ShowHideMenuItem.Text = _isWindowVisible ? "Hide Window" : "Show Window";
+            SyncTrayItems();
+        }
+
+        private void SyncTrayItems()
+        {
+            TrayQuietItem.IsChecked = currentProfile == "quiet";
+            TrayBalancedItem.IsChecked = currentProfile == "balanced";
+            TrayPerformanceItem.IsChecked = currentProfile == "performance";
+            TrayMaxFansItem.IsChecked = _maxFansOn;
+        }
+
+        private void TrayProfileItem_Click(object sender, RoutedEventArgs e)
+        {
+            ProfileButton_Click(sender, e);
+            SyncTrayItems();
+        }
+
+        private void TrayMaxFansItem_Click(object sender, RoutedEventArgs e)
+        {
+            SetMaxFans(TrayMaxFansItem.IsChecked);
+            SyncTrayItems();
+        }
+
+        /// <summary>Live temps and fan speeds in the tray tooltip, so the window doesn't have to be opened.</summary>
+        private void UpdateTrayTooltip()
+        {
+            if (TrayIcon == null) return;
+            try
+            {
+                int cpuT = ECUtils.ReadCpuTemp(), gpuT = ECUtils.ReadGpuTemp();
+                int f1 = ECUtils.ReadFan1Rpm(), f2 = ECUtils.ReadFan2Rpm();
+                string mode = currentProfile switch { "quiet" => "Quiet", "performance" => "Performance", _ => "Balanced" };
+                TrayIcon.ToolTipText = $"Legion Fan Controller - {mode}{(_maxFansOn ? " (max fans)" : "")}\n" +
+                                       $"CPU {cpuT}°C  GPU {gpuT}°C\nFans {f1} / {f2} RPM";
+            }
+            catch { }
         }
 
         private void ShowHideMenuItem_Click(object sender, RoutedEventArgs e)
@@ -666,6 +703,7 @@ namespace Lenovo_Fan_Controller
                 SettingsManager.SetEnableSafeguards(enableSafeguardsCheckBox.IsChecked == true);
                 SettingsManager.SetAllowResizing(allowResizingCheckBox.IsChecked == true);
                 SettingsManager.SetCurveWatchdog(curveWatchdogCheckBox.IsChecked == true);
+                _watchdogDisabled = false;
                 SettingsManager.SetHandBackOnExit(handBackCheckBox.IsChecked == true);
 
                 bool separateFans = separateFansCheckBox.IsChecked == true;
@@ -1125,7 +1163,9 @@ namespace Lenovo_Fan_Controller
         /// </summary>
         private void CurveWatchdog_Tick(object sender, object e)
         {
-            if (_isExiting || _isSwitchingProfile || _appliedFan1Rpm == null || !SettingsManager.GetCurveWatchdog())
+            if (!_isExiting) UpdateTrayTooltip();
+
+            if (_isExiting || _watchdogDisabled || _isSwitchingProfile || _appliedFan1Rpm == null || !SettingsManager.GetCurveWatchdog())
                 return;
 
             try
@@ -1147,7 +1187,7 @@ namespace Lenovo_Fan_Controller
                     // doesn't keep the values verbatim or something keeps overwriting it.
                     // Don't get into a write war; stop for this session.
                     Logger.Warn("Watchdog: table differs again right after re-apply; disabling watchdog for this session");
-                    _curveWatchdog?.Stop();
+                    _watchdogDisabled = true; // timer keeps running for the tray tooltip
                     return;
                 }
 
@@ -3030,7 +3070,7 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
 
         private async void ProfileButton_Click(object sender, RoutedEventArgs e)
         {
-            if (sender is Button button && button.Tag is string newProfile)
+            if ((sender as FrameworkElement)?.Tag is string newProfile)
             {
                 var powerMode = newProfile switch
                 {

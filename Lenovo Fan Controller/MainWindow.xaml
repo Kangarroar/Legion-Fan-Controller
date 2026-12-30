@@ -334,6 +334,11 @@
                 <MenuFlyout Opening="ContextMenu_Opening">
                     <MenuFlyoutItem x:Name="ShowHideMenuItem" Text="Show Window" Click="ShowHideMenuItem_Click" />
                     <MenuFlyoutSeparator />
+                    <ToggleMenuFlyoutItem x:Name="TrayQuietItem" Text="Quiet" Tag="quiet" Click="TrayProfileItem_Click" />
+                    <ToggleMenuFlyoutItem x:Name="TrayBalancedItem" Text="Balanced" Tag="balanced" Click="TrayProfileItem_Click" />
+                    <ToggleMenuFlyoutItem x:Name="TrayPerformanceItem" Text="Performance" Tag="performance" Click="TrayProfileItem_Click" />
+                    <ToggleMenuFlyoutItem x:Name="TrayMaxFansItem" Text="Max fans" Click="TrayMaxFansItem_Click" />
+                    <MenuFlyoutSeparator />
                     <ToggleMenuFlyoutItem x:Name="StartupMenuItem" Text="Run at Windows startup" Click="StartupMenuItem_Click" />
                     <MenuFlyoutSeparator />
                     <MenuFlyoutItem Text="Exit" Click="ExitMenuItem_Click" />
