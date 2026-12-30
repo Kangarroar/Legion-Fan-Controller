@@ -18,8 +18,7 @@ Based on and forked from [LegionGen5-6FanControl_WinRing_Smokeless_I-OPortsMetho
 * Windows 10/11 (64-bit)
 * Lenovo Legion 5/6 series laptop
 * Administrator privileges
-* .NET 6.0 Desktop Runtime
-* PawnIO 
+* PawnIO (the app can install it for you)
 
 ---
 
@@ -27,11 +26,63 @@ Based on and forked from [LegionGen5-6FanControl_WinRing_Smokeless_I-OPortsMetho
 
 1. Download the latest release from the [Releases page](https://github.com/Kangarroar/Legion-5-6-Fan-Controller/releases)
 2. Extract the ZIP file
-3. Right-click `LenovoFanController.exe` → **Run as administrator**
+3. Right-click `Lenovo Fan Controller.exe` → **Run as administrator**
 4. Follow the setup steps shown for PawnIO
 
 You may check the [Wiki](https://github.com/Kangarroar/Legion-Fan-Controller/wiki) for more info.
 > Use at your own risk.
+
+---
+
+## Features
+
+* Custom fan curve per power mode (Quiet / Balanced / Performance), follows Fn+Q
+* CPU and GPU temperature points, with hysteresis (ramp down offset)
+* Separate GPU fan speed (optional, see Settings)
+* Live CPU/GPU temperature and fan RPM
+* **Curve watchdog:** if sleep, hibernate, Fn+Q, Vantage or the firmware resets the fan table, your curve gets applied again
+* **Max fans:** the ⚡ button runs both fans at full speed until you turn it off, your curve comes back after
+* Gives fan control back to Lenovo when you exit, so other tools (LegionFanControl, Vantage) keep working
+* Minimize to tray, start with Windows
+* Log file for bug reports
+
+---
+
+## Settings
+
+* **Start Minimized to Tray:** starts hidden in the tray
+* **Lock Fan Curve Points:** prevents adding/removing points
+* **Enable Safeguards:** keeps at least 2000 RPM above 80° and on the last point
+* **Re-apply fan curve if the firmware resets it:** the curve watchdog, on by default
+* **Separate GPU fan speed:** the GPU curve gets its own RPM per point. Both fans still move through the same points, whichever temperature (CPU, GPU or heatsink) gets there first
+* **On exit, give fan control back to Lenovo:** switches power mode and back when you exit so the stock fan table is loaded again, on by default
+* **Unlock Max RPM ⚠️:** raises the limit from 4500 to 5000 RPM
+* **Allow fan writes on an unrecognized EC ⚠️:** only shows up on laptops the app doesn't recognize, only enable it if you know your model uses the Gen 5/6 layout
+
+---
+
+## Troubleshooting
+
+* **Fans went back to Lenovo's default curve:** press the ↻ button (**Restart Service**) or switch modes once, the watchdog should catch it by itself after a few seconds
+* **Fan curve editor is cut off:** maximize the window or enable **Allow Window Resizing**
+* **"Unrecognized EC - monitoring only":** your laptop isn't a known Gen 5/6, fan curves won't be written so nothing gets broken. See below to help add support
+* **LegionFanControl says "Fan Curve Table not found":** press Fn+Q once, it reloads Lenovo's table
+* **Don't run other fan tools at the same time** (LegionFanControl, Legion Toolkit fan curves, FanControl), they'll fight over the same table
+
+When opening an issue please attach the log, it's at `Documents\LegionFanController\Logs\log.txt` (Settings → **Open log folder**).
+
+---
+
+## Help support your model
+
+If your Legion isn't supported, or temps/RPM read wrong, you can send the data needed to map it with **LegionProbe**. It only reads the EC, it doesn't change anything.
+
+1. Close Legion Fan Controller, LegionFanControl, Legion Toolkit and FanControl
+2. Plug in your charger
+3. Run `LegionProbe.exe` and follow the steps (about 10 minutes, `--quick` for about 4)
+4. Open a **New model support** issue and attach the `.zip` it creates, plus your exact model
+
+Full guide: [docs/PROBE.md](docs/PROBE.md)
 
 ---
 
