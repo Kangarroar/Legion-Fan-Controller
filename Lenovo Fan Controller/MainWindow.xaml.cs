@@ -558,6 +558,16 @@ namespace Lenovo_Fan_Controller
                 "Every few seconds, reads the fan table back from the EC. If sleep/hibernate, Fn+Q, " +
                 "Vantage, Legion Toolkit or the firmware replaced it, your curve is applied again.");
 
+            var separateFansCheckBox = new CheckBox
+            {
+                Content = "Separate GPU fan speed",
+                IsChecked = SettingsManager.GetSeparateFanCurves(),
+                Margin = new Thickness(0, 0, 0, 12)
+            };
+            ToolTipService.SetToolTip(separateFansCheckBox,
+                "Lets the GPU curve set its own fan RPM per point. Both fans still step through the same " +
+                "points together, whichever of CPU / GPU / heatsink temperature crosses its threshold first.");
+
             var handBackCheckBox = new CheckBox
             {
                 Content = "On exit, give fan control back to Lenovo",
@@ -624,6 +634,7 @@ namespace Lenovo_Fan_Controller
             stackPanel.Children.Add(enableSafeguardsCheckBox);
             stackPanel.Children.Add(allowResizingCheckBox);
             stackPanel.Children.Add(curveWatchdogCheckBox);
+            stackPanel.Children.Add(separateFansCheckBox);
             stackPanel.Children.Add(handBackCheckBox);
             stackPanel.Children.Add(hysteresisLabel);
             stackPanel.Children.Add(hysteresisBox);
@@ -656,6 +667,17 @@ namespace Lenovo_Fan_Controller
                 SettingsManager.SetAllowResizing(allowResizingCheckBox.IsChecked == true);
                 SettingsManager.SetCurveWatchdog(curveWatchdogCheckBox.IsChecked == true);
                 SettingsManager.SetHandBackOnExit(handBackCheckBox.IsChecked == true);
+
+                bool separateFans = separateFansCheckBox.IsChecked == true;
+                if (separateFans != SettingsManager.GetSeparateFanCurves())
+                {
+                    SettingsManager.SetSeparateFanCurves(separateFans);
+                    // Start from the same speeds either way; nothing changes until Save.
+                    for (int i = 0; i < gpuCurvePoints.Count && i < cpuCurvePoints.Count; i++)
+                        gpuCurvePoints[i].Rpm = cpuCurvePoints[i].Rpm;
+                    UpdateCurveInfo();
+                    Logger.Info($"Separate GPU fan speed {(separateFans ? "on" : "off")}");
+                }
                 SettingsManager.SetAllowUnknownEc(allowUnknownEcCheckBox.IsChecked == true);
                 UpdateEcWriteGuard();
                 _watchdogMismatchStreak = 0;
@@ -1625,9 +1647,11 @@ hst_temps_ramp_down : {string.Join(" ", hstRampDown)}";
 
         private void LoadCurvePointsFromConfig()
         {
+            bool separate = SettingsManager.GetSeparateFanCurves();
             int pointCount = new[]
             {
                 currentConfig.FanRpmPoints.Length,
+                separate ? currentConfig.Fan2RpmPoints.Length : int.MaxValue,
                 currentConfig.CpuTempsRampUp.Length,
                 currentConfig.GpuTempsRampUp.Length
             }.Min();
@@ -1639,9 +1663,17 @@ hst_temps_ramp_down : {string.Join(" ", hstRampDown)}";
                 int cpuTemp = Math.Clamp(currentConfig.CpuTempsRampUp[i], MIN_TEMP, MAX_TEMP);
                 int gpuTemp = Math.Clamp(currentConfig.GpuTempsRampUp[i], MIN_TEMP, MAX_TEMP);
                 int rpm = Math.Clamp(currentConfig.FanRpmPoints[i], MIN_RPM, MAX_RPM);
+                int cpuRpm = rpm, gpuRpm = rpm;
+                if (separate)
+                {
+                    // See CpuFanRpmTable(): fan2_rpm_points (EC 0xC541) drives the fan read
+                    // at 0xC5E0 (shown as CPU fan); fan_rpm_points (0xC551) the other one.
+                    cpuRpm = Math.Clamp(currentConfig.Fan2RpmPoints[i], MIN_RPM, MAX_RPM);
+                    gpuRpm = rpm;
+                }
 
-                cpuCurvePoints.Add(new CurvePoint { Temp = cpuTemp, Rpm = rpm });
-                gpuCurvePoints.Add(new CurvePoint { Temp = gpuTemp, Rpm = rpm });
+                cpuCurvePoints.Add(new CurvePoint { Temp = cpuTemp, Rpm = cpuRpm });
+                gpuCurvePoints.Add(new CurvePoint { Temp = gpuTemp, Rpm = gpuRpm });
             }
 
             UpdatePointCountText();
@@ -2018,8 +2050,20 @@ hst_temps_ramp_down : 28 48 53 63 68";
                 currentConfig.DecelerationValue = (int)DecVal.Value;
 
                 // Extract RPM and temps from curve points
-                currentConfig.FanRpmPoints = cpuCurvePoints.Select(p => p.Rpm).ToArray();
-                currentConfig.Fan2RpmPoints = currentConfig.FanRpmPoints.ToArray();
+                if (SettingsManager.GetSeparateFanCurves())
+                {
+                    // Both fans step through the same points (whichever sensor crosses its
+                    // threshold); each fan has its own RPM per point. Table mapping follows
+                    // LenovoLegionLinux: EC 0xC541 (fan2_rpm_points) pairs with the RPM read at
+                    // 0xC5E0 (CPU fan), 0xC551 (fan_rpm_points) with 0xC5E2 (GPU fan).
+                    currentConfig.Fan2RpmPoints = cpuCurvePoints.Select(p => p.Rpm).ToArray();
+                    currentConfig.FanRpmPoints = gpuCurvePoints.Select(p => p.Rpm).ToArray();
+                }
+                else
+                {
+                    currentConfig.FanRpmPoints = cpuCurvePoints.Select(p => p.Rpm).ToArray();
+                    currentConfig.Fan2RpmPoints = currentConfig.FanRpmPoints.ToArray();
+                }
                 currentConfig.FanAccelerationValues = Enumerable.Repeat(currentConfig.AccelerationValue,
                     legionGeneration == 5 ? 2 : 10).ToArray();
                 currentConfig.FanDecelerationValues = Enumerable.Repeat(currentConfig.DecelerationValue,
@@ -2185,7 +2229,9 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
                 }
                 else
                 {
-                    CurveInfoText.Text = "Adjust GPU temperature points. RPM values mirror the CPU curve.";
+                    CurveInfoText.Text = SettingsManager.GetSeparateFanCurves()
+                        ? "Adjust GPU temperature points and the GPU fan's RPM. Both fans move through the same points together."
+                        : "Adjust GPU temperature points. RPM values mirror the CPU curve.";
                 }
             }
         }
@@ -2339,7 +2385,9 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
 
             var yTitle = new TextBlock
             {
-                Text = currentEditingCurve == "cpu" ? "Fan RPM" : "Fan RPM (mirrors CPU)",
+                Text = currentEditingCurve == "cpu"
+                    ? (SettingsManager.GetSeparateFanCurves() ? "CPU Fan RPM" : "Fan RPM")
+                    : (SettingsManager.GetSeparateFanCurves() ? "GPU Fan RPM" : "Fan RPM (mirrors CPU)"),
                 Foreground = textBrush,
                 FontSize = 11,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
@@ -2783,10 +2831,44 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
                         }
                     }
                 }
+
+                if (SettingsManager.GetSeparateFanCurves())
+                {
+                    double rpmPercent = 1 - (position.Y - GRAPH_MARGIN) / graphHeight;
+                    int rawRpm = (int)Math.Clamp(MIN_RPM + (MAX_RPM - MIN_RPM) * rpmPercent, MIN_RPM, MAX_RPM);
+                    int newRpm = (int)Math.Clamp(Math.Round(rawRpm / 50.0) * 50, MIN_RPM, MAX_RPM);
+                    if (SettingsManager.GetEnableSafeguards() && (draggedPoint.Temp > 80 || pointIndex == points.Count - 1))
+                        newRpm = Math.Max(newRpm, 2000);
+                    ApplyRpmChain(points, pointIndex, newRpm);
+                }
             }
 
             DrawFanCurve();
             e.Handled = true;
+        }
+
+        /// <summary>
+        /// Moves a point's RPM the same way the CPU curve does: moving up drags along the
+        /// following points that share its RPM, moving down the preceding ones, and the
+        /// curve never decreases.
+        /// </summary>
+        private static void ApplyRpmChain(List<CurvePoint> points, int pointIndex, int newRpm)
+        {
+            int oldRpm = points[pointIndex].Rpm;
+            if (newRpm > oldRpm)
+            {
+                int chainEnd = pointIndex;
+                while (chainEnd < points.Count - 1 && points[chainEnd + 1].Rpm == oldRpm) chainEnd++;
+                if (chainEnd < points.Count - 1) newRpm = Math.Min(newRpm, points[chainEnd + 1].Rpm);
+                for (int i = pointIndex; i <= chainEnd; i++) points[i].Rpm = newRpm;
+            }
+            else if (newRpm < oldRpm)
+            {
+                int chainStart = pointIndex;
+                while (chainStart > 0 && points[chainStart - 1].Rpm == oldRpm) chainStart--;
+                if (chainStart > 0) newRpm = Math.Max(newRpm, points[chainStart - 1].Rpm);
+                for (int i = chainStart; i <= pointIndex; i++) points[i].Rpm = newRpm;
+            }
         }
 
         private async void FanCurveCanvas_PointerReleased(object sender, PointerRoutedEventArgs e)
@@ -2833,7 +2915,7 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
             // RPM input (only for CPU mode)
             var rpmLabel = new TextBlock
             {
-                Text = currentEditingCurve == "cpu" ? "RPM:" : "RPM (mirrors CPU):",
+                Text = currentEditingCurve == "cpu" ? "RPM:" : (SettingsManager.GetSeparateFanCurves() ? "GPU fan RPM:" : "RPM (mirrors CPU):"),
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
             };
             var rpmBox = new NumberBox
@@ -2842,7 +2924,7 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
                 Minimum = MIN_RPM,
                 Maximum = MAX_RPM,
                 SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
-                IsEnabled = currentEditingCurve == "cpu"
+                IsEnabled = currentEditingCurve == "cpu" || SettingsManager.GetSeparateFanCurves()
             };
 
             stackPanel.Children.Add(tempLabel);
@@ -2873,7 +2955,8 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
                     int newRpm = (int)rpmBox.Value;
 
                     // Safety constraint
-                    if (SettingsManager.GetEnableSafeguards() && currentEditingCurve == "cpu")
+                    bool rpmEditable = currentEditingCurve == "cpu" || SettingsManager.GetSeparateFanCurves();
+                    if (SettingsManager.GetEnableSafeguards() && rpmEditable)
                     {
                         if (newTemp > 80 || pointIndex == points.Count - 1)
                         {
@@ -2891,7 +2974,7 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
                         newTemp = Math.Min(newTemp, points[pointIndex + 1].Temp - 1);
                     }
 
-                    if (currentEditingCurve == "cpu")
+                    if (rpmEditable)
                     {
                         if (pointIndex > 0)
                         {
@@ -3103,7 +3186,11 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
             int newRpm = (cpuCurvePoints[bestIndex].Rpm + cpuCurvePoints[bestIndex + 1].Rpm) / 2;
 
             cpuCurvePoints.Insert(bestIndex + 1, new CurvePoint { Temp = newTemp, Rpm = newRpm });
-            gpuCurvePoints.Insert(bestIndex + 1, new CurvePoint { Temp = newTemp, Rpm = newRpm });
+            int newGpuTemp = (gpuCurvePoints[bestIndex].Temp + gpuCurvePoints[bestIndex + 1].Temp) / 2;
+            int newGpuRpm = SettingsManager.GetSeparateFanCurves()
+                ? (gpuCurvePoints[bestIndex].Rpm + gpuCurvePoints[bestIndex + 1].Rpm) / 2
+                : newRpm;
+            gpuCurvePoints.Insert(bestIndex + 1, new CurvePoint { Temp = newGpuTemp, Rpm = newGpuRpm });
 
             UpdatePointCountText();
             DrawFanCurve();

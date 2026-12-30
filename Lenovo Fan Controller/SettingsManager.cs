@@ -17,6 +17,7 @@ namespace Lenovo_Fan_Controller
         private const string CurveWatchdogKey = "CurveWatchdog";
         private const string HandBackOnExitKey = "HandBackOnExit";
         private const string AllowUnknownEcKey = "AllowUnknownEc";
+        private const string SeparateFanCurvesKey = "SeparateFanCurves";
 
         // Default values
         public const bool DefaultShowGpuTemp = true;
@@ -165,6 +166,10 @@ namespace Lenovo_Fan_Controller
         /// <summary>Allow fan-table writes on EC chips not known to use the Gen5/Gen6 layout.</summary>
         public static bool GetAllowUnknownEc() => GetBoolSetting(AllowUnknownEcKey, DefaultAllowUnknownEc);
         public static void SetAllowUnknownEc(bool value) => SetBoolSetting(AllowUnknownEcKey, value);
+
+        /// <summary>Give the GPU-side fan its own RPM per curve point instead of mirroring the CPU fan.</summary>
+        public static bool GetSeparateFanCurves() => GetBoolSetting(SeparateFanCurvesKey, false);
+        public static void SetSeparateFanCurves(bool value) => SetBoolSetting(SeparateFanCurvesKey, value);
 
         /// <summary>
         /// Gets the maximum RPM value based on settings
