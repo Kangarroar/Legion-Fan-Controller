@@ -59,7 +59,7 @@ Settings opens as a panel on the right, hover the ⓘ for a short hint.
 * **Keep my curve applied:** the curve watchdog, on by default
 * **Give fans back to Lenovo on exit:** switches power mode and back when you exit so the stock fan table is loaded again, on by default
 
-**Advanced ⚠️** (collapsed by default)
+**Advanced** (collapsed by default)
 
 * **Safeguards:** keeps at least 2000 RPM above 80° and on the last point
 * **Max RPM → Measure:** runs the fans at full speed with Lenovo's own switch for up to 30 seconds and reads how fast each fan really goes, that becomes your limit instead of 4500. Nothing gets written to the fan table while measuring. If your model doesn't have the switch it tells you and keeps 4500

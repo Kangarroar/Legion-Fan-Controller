@@ -695,7 +695,7 @@ namespace Lenovo_Fan_Controller
             bool knownChip = _ecChipId.HasValue && ECUtils.IsKnownCompatibleChip(_ecChipId.Value);
             var allowUnknownEcCheckBox = new CheckBox
             {
-                Content = "Allow fan writes on an unrecognized EC ⚠️",
+                Content = "Allow fan writes on an unrecognized EC",
                 IsChecked = SettingsManager.GetAllowUnknownEc(),
                 Foreground = warnBrush,
                 Visibility = knownChip ? Visibility.Collapsed : Visibility.Visible
@@ -744,7 +744,7 @@ namespace Lenovo_Fan_Controller
             advancedPanel.Children.Add(SettingsOption(allowUnknownEcCheckBox, $"EC {chipText} isn't a known Gen 5/6 chip."));
             host.Children.Add(new Expander
             {
-                Header = "Advanced ⚠️",
+                Header = "Advanced",
                 Content = advancedPanel,
                 IsExpanded = !knownChip && SettingsManager.GetAllowUnknownEc(),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
