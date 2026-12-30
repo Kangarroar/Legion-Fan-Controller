@@ -158,6 +158,11 @@ internal static class Analyzer
             // this is a single status/temperature byte next to another one, not an RPM word
             // (seen on an IdeaPad: a 21-26 °C byte read as "5376-6656 RPM").
             if (load.Select(s => s.Data[i]).Distinct().Count() < 4) continue;
+            // A fan goes up and down; a word that only ever climbs is a timer
+            // (an IdeaPad has a millisecond uptime counter at 0xC0F0..0xC0F2).
+            int drops = 0;
+            for (int k = 1; k < w.Count; k++) if (w[k] < w[k - 1]) drops++;
+            if (drops <= 1 && w.Distinct().Count() > 10) continue;
             double wi = idle.Count > 0 ? idle.Average(s => s.Data[i] | (s.Data[i + 1] << 8)) : 0;
             double wl = load.Count > 0 ? load.Average(s => s.Data[i] | (s.Data[i + 1] << 8)) : 0;
             if (wl - wi >= 300 && wl >= 1000) fans.Add((i, wl - wi));
@@ -181,12 +186,16 @@ internal static class Analyzer
         else
         {
             var names = modes.Keys.OrderBy(k => k).ToList();
+            // Samples outside the mode step were all taken in one mode, so a real mode
+            // setting can't change there; ring buffers and counters do (and got listed).
+            var otherSamples = good.Where(s => !s.Phase.StartsWith("mode_")).ToList();
             bool[] modeDep = new bool[len];
             for (int i = 0; i < len; i++)
             {
                 bool stable = modes.Values.All(g => g.All(s => s.Data[i] == g[0].Data[i]));
                 bool differs = modes.Values.Select(g => g[0].Data[i]).Distinct().Count() > 1;
-                modeDep[i] = stable && differs;
+                bool steadyOutside = otherSamples.Count == 0 || otherSamples.All(s => s.Data[i] == otherSamples[0].Data[i]);
+                modeDep[i] = stable && differs && steadyOutside;
             }
 
             foreach (var (runStart, runLen) in Runs(modeDep, maxGap: 1))
