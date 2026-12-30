@@ -14,6 +14,9 @@ namespace Lenovo_Fan_Controller
         private const string EnableSafeguardsKey = "EnableSafeguards";
         private const string AllowResizingKey = "AllowResizing";
         private const string LegionGenKey = "LegionGeneration";
+        private const string CurveWatchdogKey = "CurveWatchdog";
+        private const string HandBackOnExitKey = "HandBackOnExit";
+        private const string AllowUnknownEcKey = "AllowUnknownEc";
 
         // Default values
         public const bool DefaultShowGpuTemp = true;
@@ -22,6 +25,9 @@ namespace Lenovo_Fan_Controller
         public const bool DefaultLockPoints = true;
         public const bool DefaultEnableSafeguards = true;
         public const bool DefaultAllowResizing = false;
+        public const bool DefaultCurveWatchdog = true;
+        public const bool DefaultHandBackOnExit = true;
+        public const bool DefaultAllowUnknownEc = false;
 
         public const int NormalMaxRpm = 4500;
         public const int UnlockedMaxRpm = 5000;
@@ -138,6 +144,27 @@ namespace Lenovo_Fan_Controller
         {
             SetBoolSetting(AllowResizingKey, value);
         }
+
+        /// <summary>
+        /// Whether the curve watchdog re-applies the fan curve when the firmware resets the EC table.
+        /// </summary>
+        public static bool GetCurveWatchdog()
+        {
+            return GetBoolSetting(CurveWatchdogKey, DefaultCurveWatchdog);
+        }
+
+        public static void SetCurveWatchdog(bool value)
+        {
+            SetBoolSetting(CurveWatchdogKey, value);
+        }
+
+        /// <summary>On exit, round-trip the power mode so the firmware reloads its own fan table (#11).</summary>
+        public static bool GetHandBackOnExit() => GetBoolSetting(HandBackOnExitKey, DefaultHandBackOnExit);
+        public static void SetHandBackOnExit(bool value) => SetBoolSetting(HandBackOnExitKey, value);
+
+        /// <summary>Allow fan-table writes on EC chips not known to use the Gen5/Gen6 layout.</summary>
+        public static bool GetAllowUnknownEc() => GetBoolSetting(AllowUnknownEcKey, DefaultAllowUnknownEc);
+        public static void SetAllowUnknownEc(bool value) => SetBoolSetting(AllowUnknownEcKey, value);
 
         /// <summary>
         /// Gets the maximum RPM value based on settings

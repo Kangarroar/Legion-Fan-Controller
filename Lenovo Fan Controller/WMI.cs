@@ -171,3 +171,58 @@ public static class PowerModeHelper
         };
     }
 }
+/// <summary>
+/// Firmware "fans at full speed" switch (the dust-cleaning / max-fan mode Lenovo
+/// Legion Toolkit uses): root\WMI LENOVO_FAN_METHOD Fan_Set_FullSpeed / Fan_Get_FullSpeed.
+/// The EC runs the fans at maximum while it is on and returns to its current fan
+/// table when it is turned off, so nothing has to be saved or restored.
+/// </summary>
+public static class FanFullSpeed
+{
+    public static string LastError { get; private set; } = "";
+
+    /// <summary>Returns null if the method is missing or fails on this model.</summary>
+    public static bool? Get()
+    {
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(new ManagementScope("\\\\.\\ROOT\\WMI"),
+                new ObjectQuery("SELECT * FROM LENOVO_FAN_METHOD"));
+            foreach (ManagementObject instance in searcher.Get())
+            {
+                var outParams = instance.InvokeMethod("Fan_Get_FullSpeed", null, null);
+                if (outParams?["Status"] != null)
+                    return Convert.ToBoolean(outParams["Status"]);
+            }
+            LastError = "LENOVO_FAN_METHOD not available";
+        }
+        catch (Exception ex)
+        {
+            LastError = $"{ex.GetType().Name}: {ex.Message}";
+        }
+        return null;
+    }
+
+    /// <summary>Sets full speed and reads it back. True only if the firmware confirms the new state.</summary>
+    public static bool Set(bool on)
+    {
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(new ManagementScope("\\\\.\\ROOT\\WMI"),
+                new ObjectQuery("SELECT * FROM LENOVO_FAN_METHOD"));
+            foreach (ManagementObject instance in searcher.Get())
+            {
+                var inParams = instance.GetMethodParameters("Fan_Set_FullSpeed");
+                inParams["Status"] = on ? 1 : 0;
+                instance.InvokeMethod("Fan_Set_FullSpeed", inParams, null);
+                return Get() == on;
+            }
+            LastError = "LENOVO_FAN_METHOD not available";
+        }
+        catch (Exception ex)
+        {
+            LastError = $"{ex.GetType().Name}: {ex.Message}";
+        }
+        return false;
+    }
+}

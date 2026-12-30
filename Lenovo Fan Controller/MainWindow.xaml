@@ -85,6 +85,16 @@
                             <ToolTip Content="Select your Lenovo Legion Generation."/>
                         </ToolTipService.ToolTip>
                     </ComboBox>
+                    <ToggleButton x:Name="MaxFansBtn"
+                                  Click="MaxFansBtn_Click"
+                                  Width="36" Height="36"
+                                  CornerRadius="6"
+                                  Padding="0">
+                        <FontIcon Glyph="&#xE945;" FontSize="14"/>
+                        <ToolTipService.ToolTip>
+                            <ToolTip Content="Max fans: run both fans at full speed until toggled off. Your curve comes back when you turn it off."/>
+                        </ToolTipService.ToolTip>
+                    </ToggleButton>
                     <Button x:Name="SettingsButtonNew" 
                             Click="SettingsButton_Click"
                             Width="36" Height="36"

@@ -27,7 +27,7 @@ namespace Lenovo_Fan_Controller
     {
         // Configuration
         private FanConfig currentConfig;
-        private string currentProfile = "balance";
+        private string currentProfile = "balanced";
         private int legionGeneration;
 
         // Window state
@@ -43,6 +43,30 @@ namespace Lenovo_Fan_Controller
         private bool _isReinitializing = false;
         private DispatcherTimer _monitoringTimer;
         private PowerModeListener _powerModeListener;
+
+        // Curve watchdog: the firmware (resume, Fn+Q, Vantage/LLT, RyzenAdj, AC
+        // plug events) can silently replace the fan table. Read back what we wrote
+        // and re-apply only when it differs, instead of blindly re-writing.
+        private DispatcherTimer _curveWatchdog;
+        private static readonly TimeSpan WatchdogInterval = TimeSpan.FromSeconds(5);
+        private const int WatchdogMaxReapplies = 6;                 // per window below
+        private static readonly TimeSpan WatchdogReapplyWindow = TimeSpan.FromMinutes(10);
+        private byte[] _appliedFan1Rpm;
+        private byte[] _appliedCpuRampUp;
+        private bool _lastApplyWasRestore;
+        private int _watchdogMismatchStreak;
+        private bool _watchdogJustReapplied;
+        private bool _isSwitchingProfile;
+        private readonly Queue<DateTime> _watchdogReapplyTimes = new Queue<DateTime>();
+
+        // Max fans: firmware full-speed switch when available, otherwise a max-RPM
+        // overlay of the current curve. Never persisted, so it can't stick on across restarts.
+        // Set when the EC chip is not a known Gen5/Gen6 one: monitoring only, no table writes.
+        private bool _ecWritesBlocked;
+        private ushort? _ecChipId;
+
+        private bool _maxFansOn;
+        private bool _maxFansViaFirmware;
 
         // Only one ContentDialog may be open per XamlRoot; opening a second throws.
         private readonly SemaphoreSlim _dialogGate = new SemaphoreSlim(1, 1);
@@ -182,6 +206,7 @@ namespace Lenovo_Fan_Controller
         private void MainWindow_Closed(object sender, WindowEventArgs args)
         {
             _monitoringTimer?.Stop();
+            _curveWatchdog?.Stop();
             _powerModeListener?.Dispose();
             SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged;
             if (_oldWndProc != IntPtr.Zero)
@@ -193,6 +218,7 @@ namespace Lenovo_Fan_Controller
             {
                 // The old WinRing0 build used to kill "FanControl" helper processes
                 // here, which also killed the unrelated FanControl app (Rem0o).
+                try { if (_maxFansOn) SetMaxFans(false); } catch { }
                 try { ECUtils.Cleanup(); } catch { }
                 Logger.Info("Exiting");
 
@@ -432,10 +458,49 @@ namespace Lenovo_Fan_Controller
             }
         }
 
-        private void ExitMenuItem_Click(object sender, RoutedEventArgs e)
+        private async void ExitMenuItem_Click(object sender, RoutedEventArgs e)
         {
+            if (_isExiting) return;
             _isExiting = true;
+
+            // Nothing may re-apply our curve while we hand control back.
+            _curveWatchdog?.Stop();
+            _monitoringTimer?.Stop();
+            _powerModeListener?.Dispose();
+            _powerModeListener = null;
+
+            try
+            {
+                SetMaxFans(false);
+                if (SettingsManager.GetHandBackOnExit() && !_ecWritesBlocked && _appliedFan1Rpm != null)
+                    await HandBackToFirmwareAsync();
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("Hand-back on exit failed", ex);
+            }
+
             this.Close();
+        }
+
+        /// <summary>
+        /// Makes the firmware reload its own fan table for the current mode by switching
+        /// to another mode and back (what Fn+Q does). Without this our table stays in the
+        /// EC after exit, and tools like LegionFanControl no longer find the stock table
+        /// until the user changes mode (#11). Detours via Quiet so the fans don't spike.
+        /// </summary>
+        private async Task HandBackToFirmwareAsync()
+        {
+            var mode = PowerModeHelper.GetCurrentPowerMode();
+            var detour = mode == PowerModeHelper.LegionPowerMode.Quiet
+                ? PowerModeHelper.LegionPowerMode.Balanced
+                : PowerModeHelper.LegionPowerMode.Quiet;
+
+            Logger.Info($"Exit: handing fan control back to firmware ({mode} -> {detour} -> {mode})");
+            bool ok = await PowerModeHelper.SetPowerModeAndWaitAsync(detour, legionGeneration)
+                   && await PowerModeHelper.SetPowerModeAndWaitAsync(mode, legionGeneration);
+            if (!ok)
+                Logger.Warn($"Exit: power mode round-trip failed ({PowerModeHelper.LastError}); press Fn+Q once to restore the stock table");
         }
 
         private async void SettingsButton_Click(object sender, RoutedEventArgs e)
@@ -483,6 +548,55 @@ namespace Lenovo_Fan_Controller
                 Margin = new Thickness(0, 0, 0, 12)
             };
 
+            var curveWatchdogCheckBox = new CheckBox
+            {
+                Content = "Re-apply fan curve if the firmware resets it",
+                IsChecked = SettingsManager.GetCurveWatchdog(),
+                Margin = new Thickness(0, 0, 0, 12)
+            };
+            ToolTipService.SetToolTip(curveWatchdogCheckBox,
+                "Every few seconds, reads the fan table back from the EC. If sleep/hibernate, Fn+Q, " +
+                "Vantage, Legion Toolkit or the firmware replaced it, your curve is applied again.");
+
+            var handBackCheckBox = new CheckBox
+            {
+                Content = "On exit, give fan control back to Lenovo",
+                IsChecked = SettingsManager.GetHandBackOnExit(),
+                Margin = new Thickness(0, 0, 0, 12)
+            };
+            ToolTipService.SetToolTip(handBackCheckBox,
+                "When you exit from the tray, briefly switches power mode and back so the firmware reloads its stock " +
+                "fan table. Keeps other tools (LegionFanControl, Vantage) working after this app closes.");
+
+            var allowUnknownEcCheckBox = new CheckBox
+            {
+                Content = "Allow fan writes on an unrecognized EC ⚠️",
+                IsChecked = SettingsManager.GetAllowUnknownEc(),
+                Margin = new Thickness(0, 0, 0, 4),
+                Foreground = new SolidColorBrush(Microsoft.UI.Colors.OrangeRed),
+                Visibility = _ecChipId.HasValue && ECUtils.IsKnownCompatibleChip(_ecChipId.Value)
+                    ? Visibility.Collapsed : Visibility.Visible
+            };
+            ToolTipService.SetToolTip(allowUnknownEcCheckBox,
+                $"EC chip {(_ecChipId.HasValue ? $"0x{_ecChipId:X4}" : "unreadable")} is not a known Gen 5/6 controller. " +
+                "Only enable this if you know your model uses the same fan table addresses.");
+
+            var openLogsButton = new HyperlinkButton
+            {
+                Content = "Open log folder",
+                Padding = new Thickness(0),
+                Margin = new Thickness(0, 4, 0, 0)
+            };
+            openLogsButton.Click += (s, e) =>
+            {
+                try
+                {
+                    System.IO.Directory.CreateDirectory(Logger.LogDirectory);
+                    Process.Start(new ProcessStartInfo("explorer.exe", $"\"{Logger.LogDirectory}\"") { UseShellExecute = true });
+                }
+                catch (Exception ex) { Logger.Error("Open log folder failed", ex); }
+            };
+
             var hysteresisLabel = new TextBlock
             {
                 Text = "Temperature Hysteresis (Ramp Down Offset):",
@@ -509,10 +623,14 @@ namespace Lenovo_Fan_Controller
             stackPanel.Children.Add(lockPointsCheckBox);
             stackPanel.Children.Add(enableSafeguardsCheckBox);
             stackPanel.Children.Add(allowResizingCheckBox);
+            stackPanel.Children.Add(curveWatchdogCheckBox);
+            stackPanel.Children.Add(handBackCheckBox);
             stackPanel.Children.Add(hysteresisLabel);
             stackPanel.Children.Add(hysteresisBox);
             stackPanel.Children.Add(new MenuFlyoutSeparator { Margin = new Thickness(0, 12, 0, 12) });
             stackPanel.Children.Add(unlockMaxRpmCheckBox);
+            stackPanel.Children.Add(allowUnknownEcCheckBox);
+            stackPanel.Children.Add(openLogsButton);
 
             var dialog = new ContentDialog
             {
@@ -536,6 +654,11 @@ namespace Lenovo_Fan_Controller
                 SettingsManager.SetLockPoints(lockPointsCheckBox.IsChecked == true);
                 SettingsManager.SetEnableSafeguards(enableSafeguardsCheckBox.IsChecked == true);
                 SettingsManager.SetAllowResizing(allowResizingCheckBox.IsChecked == true);
+                SettingsManager.SetCurveWatchdog(curveWatchdogCheckBox.IsChecked == true);
+                SettingsManager.SetHandBackOnExit(handBackCheckBox.IsChecked == true);
+                SettingsManager.SetAllowUnknownEc(allowUnknownEcCheckBox.IsChecked == true);
+                UpdateEcWriteGuard();
+                _watchdogMismatchStreak = 0;
 
                 if (allowResizingCheckBox.IsChecked != true)
                 {
@@ -876,14 +999,18 @@ namespace Lenovo_Fan_Controller
             // Initialize Hardware Monitoring
             if (!ECUtils.Init())
             {
-                Debug.WriteLine("Show PawnIOInstallDialog");
+                Logger.Warn("PawnIO/EC init failed; showing install dialog");
                 await ShowPawnIOInstallDialog();
                 return;
             }
 
-            Debug.WriteLine("ECUtils.Init() returned true in MainWindow");
-
             legionGeneration = SettingsManager.LegionGeneration;
+            _ecChipId = ECUtils.ReadChipId();
+            UpdateEcWriteGuard();
+            Logger.Info($"EC initialized (PawnIO). Chip {(_ecChipId.HasValue ? $"0x{_ecChipId:X4}" : "unreadable")}, Legion gen {legionGeneration}" +
+                        (_ecWritesBlocked ? ", fan table writes BLOCKED (unrecognized EC)" : ""));
+            if (_ecWritesBlocked)
+                _ = ShowUnsupportedEcDialogAsync();
 
             CreateSuggestedConfigsIfMissing();
             try
@@ -891,6 +1018,7 @@ namespace Lenovo_Fan_Controller
                 // Detect current power mode
                 var powerMode = PowerModeHelper.GetCurrentPowerMode();
                 currentProfile = PowerModeHelper.PowerModeToProfile(powerMode);
+                Logger.Info($"Startup power mode {powerMode} -> profile '{currentProfile}'");
 
                 // Load the corresponding config
                 string configPath = GetConfigPath(currentProfile);
@@ -955,12 +1083,237 @@ namespace Lenovo_Fan_Controller
             // subscription if init runs again (e.g. after a PawnIO install retry).
             SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged;
             SystemEvents.PowerModeChanged += OnSystemPowerModeChanged;
+
+            // Runs even while hidden in the tray: it is what keeps the curve active.
+            if (_curveWatchdog == null)
+            {
+                _curveWatchdog = new DispatcherTimer { Interval = WatchdogInterval };
+                _curveWatchdog.Tick += CurveWatchdog_Tick;
+            }
+            _curveWatchdog.Start();
+        }
+
+        /// <summary>
+        /// Reads back the first fan RPM and CPU ramp-up table and compares them with
+        /// what was last written. A mismatch on two consecutive checks (so a
+        /// mode change that is still settling is left alone) means the firmware
+        /// replaced the table, and the user's curve is applied again. Covers resume
+        /// from sleep/hibernate/Modern Standby, Fn+Q when the WMI event is missed,
+        /// and other tools switching thermal mode (#24, #32, #35, #5).
+        /// </summary>
+        private void CurveWatchdog_Tick(object sender, object e)
+        {
+            if (_isExiting || _isSwitchingProfile || _appliedFan1Rpm == null || !SettingsManager.GetCurveWatchdog())
+                return;
+
+            try
+            {
+                if (TableMatchesApplied(out bool ioFailed))
+                {
+                    _watchdogMismatchStreak = 0;
+                    _watchdogJustReapplied = false;
+                    return;
+                }
+
+                if (++_watchdogMismatchStreak < 2)
+                    return;
+                _watchdogMismatchStreak = 0;
+
+                if (_watchdogJustReapplied && !ioFailed)
+                {
+                    // We wrote it, and right away it reads back different: either this EC
+                    // doesn't keep the values verbatim or something keeps overwriting it.
+                    // Don't get into a write war; stop for this session.
+                    Logger.Warn("Watchdog: table differs again right after re-apply; disabling watchdog for this session");
+                    _curveWatchdog?.Stop();
+                    return;
+                }
+
+                // Fn+Q (or another tool) may have switched mode while the WMI event was missed.
+                var mode = PowerModeHelper.GetCurrentPowerMode();
+                string profile = PowerModeHelper.PowerModeToProfile(mode);
+                if (profile != currentProfile)
+                {
+                    Logger.Info($"Watchdog: power mode is {mode}, UI was '{currentProfile}'; syncing profile");
+                    currentProfile = profile;
+                    SetActiveProfileButton(profile);
+                    LoadConfig(GetConfigPath(profile), profile);
+                    _watchdogJustReapplied = true;
+                    return;
+                }
+
+                DateTime now = DateTime.UtcNow;
+                while (_watchdogReapplyTimes.Count > 0 && now - _watchdogReapplyTimes.Peek() > WatchdogReapplyWindow)
+                    _watchdogReapplyTimes.Dequeue();
+                if (_watchdogReapplyTimes.Count >= WatchdogMaxReapplies)
+                {
+                    Logger.Warn($"Watchdog: {WatchdogMaxReapplies} re-applies within {WatchdogReapplyWindow.TotalMinutes} min; backing off");
+                    return;
+                }
+
+                if (ioFailed)
+                {
+                    Logger.Warn("Watchdog: EC read failed; reopening PawnIO handle");
+                    if (!ECUtils.Reinit())
+                    {
+                        Logger.Warn("Watchdog: PawnIO reinit failed; will retry");
+                        return;
+                    }
+                }
+
+                Logger.Info($"Watchdog: EC fan table no longer matches profile '{currentProfile}'; re-applying");
+                if (ApplyActiveCurve())
+                {
+                    _watchdogReapplyTimes.Enqueue(now);
+                    _watchdogJustReapplied = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("Watchdog tick failed", ex);
+            }
+        }
+
+        /// <summary>
+        /// Applies whatever should be active right now: the user's curve, or with Max fans
+        /// on, the max-RPM overlay (table path) / user curve plus the firmware switch.
+        /// Every re-apply path (watchdog, resume, profile change) goes through here, so
+        /// Max fans survives them and turning it off is just applying the user's curve again.
+        /// </summary>
+        private bool ApplyActiveCurve()
+        {
+            if (_maxFansOn && !_maxFansViaFirmware)
+            {
+                var maxConfig = BuildMaxFansConfig();
+                return maxConfig != null && ApplyFanCurveToEC(false, maxConfig);
+            }
+
+            bool ok = ApplyFanCurveToEC(_lastApplyWasRestore);
+            if (_maxFansOn && _maxFansViaFirmware && FanFullSpeed.Get() != true)
+            {
+                // Mode changes / resume can clear the firmware flag: set it again.
+                if (!FanFullSpeed.Set(true))
+                    Logger.Warn($"Max fans: firmware full speed could not be re-enabled ({FanFullSpeed.LastError})");
+            }
+            return ok;
+        }
+
+        /// <summary>The current curve with every RPM point at the max, same temperatures.</summary>
+        private FanConfig? BuildMaxFansConfig()
+        {
+            if (currentConfig == null) return null;
+            int max = SettingsManager.GetMaxRpm();
+            var c = ParseConfig(GenerateConfigContent().Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries));
+            c.FanRpmPoints = c.FanRpmPoints.Select(_ => max).ToArray();
+            c.Fan2RpmPoints = c.Fan2RpmPoints.Select(_ => max).ToArray();
+            return c;
+        }
+
+        private void MaxFansBtn_Click(object sender, RoutedEventArgs e)
+        {
+            SetMaxFans(MaxFansBtn.IsChecked == true);
+        }
+
+        private void SetMaxFans(bool on)
+        {
+            if (on == _maxFansOn)
+            {
+                if (MaxFansBtn != null) MaxFansBtn.IsChecked = on;
+                return;
+            }
+
+            if (on)
+            {
+                _maxFansOn = true;
+                _maxFansViaFirmware = FanFullSpeed.Set(true);
+                if (_maxFansViaFirmware)
+                {
+                    Logger.Info("Max fans ON (firmware full speed)");
+                }
+                else
+                {
+                    Logger.Info($"Max fans ON (max-RPM table; firmware switch unavailable: {FanFullSpeed.LastError})");
+                    if (!ApplyActiveCurve())
+                    {
+                        _maxFansOn = false;
+                        ShowErrorDialog("Max fans", $"Could not apply max fan speed. See the log:\n{Logger.LogPath}");
+                    }
+                }
+            }
+            else
+            {
+                bool wasFirmware = _maxFansViaFirmware;
+                _maxFansOn = false;
+                _maxFansViaFirmware = false;
+                if (wasFirmware)
+                {
+                    if (!FanFullSpeed.Set(false))
+                        Logger.Warn($"Max fans: firmware full speed did not report off ({FanFullSpeed.LastError})");
+                }
+                else
+                {
+                    ApplyActiveCurve(); // back to the user's curve
+                }
+                Logger.Info("Max fans OFF");
+            }
+
+            if (MaxFansBtn != null) MaxFansBtn.IsChecked = _maxFansOn;
+        }
+
+        private void UpdateEcWriteGuard()
+        {
+            bool known = _ecChipId.HasValue && ECUtils.IsKnownCompatibleChip(_ecChipId.Value);
+            _ecWritesBlocked = !known && !SettingsManager.GetAllowUnknownEc();
+        }
+
+        private async Task ShowUnsupportedEcDialogAsync()
+        {
+            string chip = _ecChipId.HasValue ? $"0x{_ecChipId:X4}" : "unreadable";
+            var dialog = new ContentDialog
+            {
+                Title = "Unrecognized EC - monitoring only",
+                Content = new TextBlock
+                {
+                    TextWrapping = TextWrapping.Wrap,
+                    Text = $"This laptop's embedded controller (chip id {chip}) is not one of the Gen 5 / Gen 6 " +
+                           "controllers this app knows. On newer Legions the addresses used for fan tables hold " +
+                           "other settings, so fan curves will NOT be written. Temperatures and fan speeds may also read wrong.\n\n" +
+                           "To help add support, run LegionProbe and attach the result to a GitHub issue.\n\n" +
+                           "If you are sure your model uses the Gen 5/6 layout, enable \"Allow fan writes on an " +
+                           "unrecognized EC\" in Settings."
+                },
+                CloseButtonText = "OK"
+            };
+            await ShowDialogSerializedAsync(dialog);
+        }
+
+        private bool TableMatchesApplied(out bool ioFailed)
+        {
+            ioFailed = false;
+            for (int i = 0; i < _appliedFan1Rpm.Length; i++)
+            {
+                if (!ECUtils.TryReadECByte((ushort)((ushort)ECWriteRegisters.FAN1_RPM_ST_ADDR + i), out byte b)) { ioFailed = true; return false; }
+                if (b != _appliedFan1Rpm[i]) return false;
+            }
+            for (int i = 0; i < _appliedCpuRampUp.Length; i++)
+            {
+                if (!ECUtils.TryReadECByte((ushort)((ushort)ECWriteRegisters.CPU_RAMP_UP + i), out byte b)) { ioFailed = true; return false; }
+                if (b != _appliedCpuRampUp[i]) return false;
+            }
+            return true;
         }
 
         private void OnSystemPowerModeChanged(object sender, PowerModeChangedEventArgs e)
         {
+            if (e.Mode == PowerModes.Suspend)
+            {
+                Logger.Info("System suspending");
+                return;
+            }
             if (e.Mode != PowerModes.Resume)
                 return;
+
+            Logger.Info("System resumed; re-initializing EC and re-applying curve");
 
             // Raised on a SystemEvents background thread — marshal to the UI thread,
             // where all EC I/O is serialized with the monitoring timer and Fn+Q sync.
@@ -983,11 +1336,12 @@ namespace Lenovo_Fan_Controller
                     {
                         try
                         {
-                            if (ECUtils.Reinit())
+                            if (ECUtils.Reinit() && ApplyActiveCurve())
                             {
-                                ApplyFanCurveToEC();
                                 curveApplied = true;
-                                Debug.WriteLine($"PowerModeChanged: re-applied fan curve after resume (attempt {attempt})");
+                                _watchdogMismatchStreak = 0;
+                                _watchdogJustReapplied = false;
+                                Logger.Info($"Resume: re-applied fan curve (attempt {attempt})");
                             }
                         }
                         catch (Exception ex)
@@ -1013,9 +1367,9 @@ namespace Lenovo_Fan_Controller
                 }
 
                 if (!curveApplied)
-                    Debug.WriteLine("PowerModeChanged: gave up re-applying fan curve after resume");
+                    Logger.Warn("Resume: gave up re-applying fan curve (watchdog will keep trying)");
                 if (!listenerRestarted)
-                    Debug.WriteLine("PowerModeChanged: gave up restarting Fn+Q listener after resume");
+                    Logger.Warn("Resume: gave up restarting Fn+Q listener");
             });
         }
 
@@ -1030,17 +1384,26 @@ namespace Lenovo_Fan_Controller
 
                 currentProfile = newProfile;
                 SetActiveProfileButton(newProfile); // instant visual sync
+                Logger.Info($"Fn+Q: power mode {mode} -> profile '{newProfile}'");
 
                 // The firmware applies its own default curve when the mode
                 // changes; give it a moment to settle, then override it with
                 // the user's config for this profile. No SetPowerMode here —
                 // the change already happened externally.
-                await Task.Delay(400);
-                if (_isExiting)
-                    return;
+                _isSwitchingProfile = true;
+                try
+                {
+                    await Task.Delay(400);
+                    if (_isExiting)
+                        return;
 
-                LoadConfig(GetConfigPath(newProfile), newProfile);
-                Debug.WriteLine($"PowerModeListener: synced UI to external profile '{newProfile}'");
+                    LoadConfig(GetConfigPath(newProfile), newProfile);
+                }
+                finally
+                {
+                    _isSwitchingProfile = false;
+                    _watchdogMismatchStreak = 0;
+                }
             });
         }
 
@@ -1234,10 +1597,25 @@ hst_temps_ramp_down : {string.Join(" ", hstRampDown)}";
                 LoadCurvePointsFromConfig();
                 UpdateDeviceSelector();
                 if (needApply)
-                    ApplyFanCurveToEC();
+                {
+                    _lastApplyWasRestore = false;
+                    ApplyActiveCurve();
+                }
+                else if (_maxFansOn)
+                {
+                    ApplyActiveCurve();
+                }
+                else
+                {
+                    // No saved config for this profile: the firmware table is what the
+                    // user has, so the watchdog must not enforce the previous profile's curve.
+                    _appliedFan1Rpm = null;
+                    _appliedCpuRampUp = null;
+                }
             }
             catch (Exception ex)
             {
+                Logger.Error($"Failed to load config '{configPath}'", ex);
                 _ = ShowDialogSafeAsync("Config Error", $"Failed to load config: {ex.Message}");
                 currentConfig = CreateDefaultConfig();
                 //InitializeCurvePoints(5);
@@ -1373,14 +1751,32 @@ hst_temps_ramp_up : 30 50 55 65 70
 hst_temps_ramp_down : 28 48 53 63 68";
         }
 
-        private void ApplyFanCurveToEC(bool isRestore = false)
+        /// <summary>Writes the current config to the EC. Returns false if nothing was written or port I/O failed.</summary>
+        private bool ApplyFanCurveToEC(bool isRestore = false, FanConfig? configOverride = null)
         {
-            if (currentConfig == null || cpuCurvePoints.Count < 2) return;
+            if (_ecWritesBlocked)
+            {
+                Logger.Warn("Apply skipped: fan table writes are blocked on this unrecognized EC");
+                return false;
+            }
+
+            var cfg = configOverride ?? currentConfig;
+            if (cfg == null || cpuCurvePoints.Count < 2)
+            {
+                Logger.Warn("Apply skipped: no config or fewer than 2 curve points");
+                return false;
+            }
 
             for (int i = 1; i < cpuCurvePoints.Count; i++)
             {
-                if (cpuCurvePoints[i].Temp <= cpuCurvePoints[i - 1].Temp) return;
+                if (cpuCurvePoints[i].Temp <= cpuCurvePoints[i - 1].Temp)
+                {
+                    Logger.Warn("Apply skipped: curve temperatures are not strictly increasing");
+                    return false;
+                }
             }
+
+            long ioErrorsBefore = EcBus.IoErrorCount;
 
             string backupPath = GetBackupPath();
             if (!File.Exists(backupPath))
@@ -1391,33 +1787,33 @@ hst_temps_ramp_down : 28 48 53 63 68";
                 File.WriteAllText(backupPath, defaultContent);
             }
 
-            byte[] fan1RpmPoints = currentConfig.FanRpmPoints
+            byte[] fan1RpmPoints = cfg.FanRpmPoints
                 .Select(rpm => (byte)Math.Clamp(rpm / 100, 0, 255)).ToArray();
-            byte[] fan2RpmPoints = currentConfig.Fan2RpmPoints
+            byte[] fan2RpmPoints = cfg.Fan2RpmPoints
                 .Select(rpm => (byte)Math.Clamp(rpm / 100, 0, 255)).ToArray();
-            byte[] acclValues = currentConfig.FanAccelerationValues
+            byte[] acclValues = cfg.FanAccelerationValues
                 .Select(value => (byte)Math.Clamp(value, 1, 15)).ToArray();
-            byte[] declValues = currentConfig.FanDecelerationValues
+            byte[] declValues = cfg.FanDecelerationValues
                 .Select(value => (byte)Math.Clamp(value, 1, 15)).ToArray();
 
-            byte[] cpuRampUp = currentConfig.CpuTempsRampUp
+            byte[] cpuRampUp = cfg.CpuTempsRampUp
                 .Select(temp => (byte)Math.Clamp(temp, 0, 255)).ToArray();
-            byte[] cpuRampDown = currentConfig.CpuTempsRampDown
+            byte[] cpuRampDown = cfg.CpuTempsRampDown
                 .Select(temp => (byte)Math.Clamp(temp, 0, 255)).ToArray();
 
-            byte[] gpuRampUp = currentConfig.GpuTempsRampUp
+            byte[] gpuRampUp = cfg.GpuTempsRampUp
                 .Select(temp => (byte)Math.Clamp(temp, 0, 255)).ToArray();
-            byte[] gpuRampDown = currentConfig.GpuTempsRampDown
+            byte[] gpuRampDown = cfg.GpuTempsRampDown
                 .Select(temp => (byte)Math.Clamp(temp, 0, 255)).ToArray();
-            byte[] hstRampUp = currentConfig.HstTempsRampUp
+            byte[] hstRampUp = cfg.HstTempsRampUp
                 .Select(temp => (byte)Math.Clamp(temp, 0, 255)).ToArray();
-            byte[] hstRampDown = currentConfig.HstTempsRampDown
+            byte[] hstRampDown = cfg.HstTempsRampDown
                 .Select(temp => (byte)Math.Clamp(temp, 0, 255)).ToArray();
 
             ECWriter.BeginFanTableUpdate();
             ECWriter.WriteFanAcclDeccl(legionGeneration, acclValues, declValues);
             ECWriter.WriteFanPointCount((byte)(isRestore
-                ? Math.Clamp(currentConfig.FanCurvePoints, 1, 10)
+                ? Math.Clamp(cfg.FanCurvePoints, 1, 10)
                 : 0x0A));
             ECWriter.WriteFanRpmPoints(fan1RpmPoints, fan2RpmPoints);
             ECWriter.WriteTemperatureRamp(cpuRampUp, cpuRampDown,
@@ -1430,6 +1826,27 @@ hst_temps_ramp_down : 28 48 53 63 68";
             ECWriter.WriteStopRgbFanWake();
             ECWriter.ResetFanCurveState();
             ECWriter.WriteFanTableChangeCounter(0x64);
+
+            long ioErrors = EcBus.IoErrorCount - ioErrorsBefore;
+            if (ioErrors > 0)
+            {
+                Logger.Error($"Apply '{currentProfile}': {ioErrors} EC I/O errors while writing fan table");
+                _appliedFan1Rpm = null;
+                _appliedCpuRampUp = null;
+                return false;
+            }
+
+            // Remember exactly what was written (same padding as ECWriter) for the watchdog.
+            // Only the configured slots are compared, so padding the EC may normalize is ignored.
+            int rpmSlots = Math.Clamp(fan1RpmPoints.Length, 1, 9);
+            int tempSlots = Math.Clamp(cpuRampUp.Length, 1, 10);
+            _appliedFan1Rpm = ECWriter.PadWithLastValue(fan1RpmPoints, 9, 0).Take(rpmSlots).ToArray();
+            _appliedCpuRampUp = ECWriter.PadValues(cpuRampUp, 10, 0x7F).Take(tempSlots).ToArray();
+            _lastApplyWasRestore = isRestore;
+            _watchdogMismatchStreak = 0;
+
+            Logger.Info($"Applied fan curve for '{currentProfile}' (gen {legionGeneration}, {cpuCurvePoints.Count} points{(isRestore ? ", restore" : "")})");
+            return true;
         }
 
         private void ApplyConfigToUI(FanConfig config)
@@ -1613,14 +2030,20 @@ hst_temps_ramp_down : 28 48 53 63 68";
                 currentConfig.GpuTempsRampUp = gpuCurvePoints.Select(p => p.Temp).ToArray();
                 currentConfig.GpuTempsRampDown = gpuCurvePoints
                     .Select(p => Math.Max(0, p.Temp - currentConfig.Hysteresis)).ToArray();
-                ApplyFanCurveToEC();
+                _lastApplyWasRestore = false;
+                bool applied = ApplyActiveCurve();
 
                 string configPath = GetConfigPath(currentProfile);
 
                 string configContent = GenerateConfigContent();
                 File.WriteAllText(configPath, configContent);
 
-                ShowSuccessDialog("Configuration saved", "");
+                if (applied)
+                    ShowSuccessDialog("Configuration saved", "");
+                else
+                    ShowErrorDialog("Saved, but not applied",
+                        "The configuration was saved to disk but could not be written to the EC.\n\n" +
+                        $"See the log for details:\n{Logger.LogPath}");
             }
             catch (Exception ex)
             {
@@ -2534,6 +2957,7 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
                 };
 
                 SetLoadingState(true);
+                _isSwitchingProfile = true;
 
                 try
                 {
@@ -2564,6 +2988,8 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
                 }
                 finally
                 {
+                    _isSwitchingProfile = false;
+                    _watchdogMismatchStreak = 0;
                     SetLoadingState(false);
                 }
             }
@@ -2592,8 +3018,10 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
         {
             try
             {
-                ApplyFanCurveToEC();
-                ShowSuccessDialog("Fan Control", "Fan curve reapplied");
+                if (ApplyActiveCurve())
+                    ShowSuccessDialog("Fan Control", "Fan curve reapplied");
+                else
+                    ShowErrorDialog("Fan Control", $"Fan curve could not be applied. See the log:\n{Logger.LogPath}");
             }
             catch (Exception ex)
             {
@@ -2633,6 +3061,7 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
                 LoadCurvePointsFromConfig();
                 UpdateDeviceSelector();
                 DrawFanCurve();
+                SetMaxFans(false);
                 ApplyFanCurveToEC(true);
 
                 // Update UI sliders

@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    LegionProbe: read-only EC data collector for adding support for new Legion models.
+    Reuses the app's PawnIO/EC access code (linked, not copied) so the probe reads the
+    EC exactly the way the controller does. It never writes to the EC.
+
+    Single-file build for users:
+      dotnet publish LegionProbe -c Release -r win-x64 (self-contained, single file; see Properties below)
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>LegionProbe</AssemblyName>
+    <RootNamespace>LegionProbe</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <NoWarn>$(NoWarn);CS8600;CS8601;CS8602;CS8603;CS8604;CS8618;CS8625</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Lenovo Fan Controller\Hardware\LegionEcReader.cs" Link="Shared\LegionEcReader.cs" />
+    <Compile Include="..\Lenovo Fan Controller\WMI.cs" Link="Shared\WMI.cs" />
+    <Compile Include="..\Lenovo Fan Controller\Logger.cs" Link="Shared\Logger.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.Management" Version="9.0.0" />
+  </ItemGroup>
+
+</Project>
