@@ -93,13 +93,64 @@ internal static class Analyzer
         static double? D(string s) => double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : null;
     }
 
+    /// <summary>
+    /// Gen 7+ Legions take fan curves through WMI (Fan_Set_Table) instead of EC tables.
+    /// Legion Toolkit offers that when the firmware supports Custom mode and reports
+    /// smart fan version 4-7 or Legion Zone version 1-4, with 10-point fan tables.
+    /// </summary>
+    internal static void AppendWmiFanSummary(StringBuilder sb, string infoJson)
+    {
+        sb.AppendLine("\n--- WMI fan control (Gen 7+ path) ---");
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(infoJson);
+            if (!doc.RootElement.TryGetProperty("wmi_fan", out var wf))
+            {
+                sb.AppendLine("(not collected; probe version too old)");
+                return;
+            }
+            int Int(string name) => wf.TryGetProperty(name, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.Number ? v.GetInt32() : -1;
+            bool Bool(string name) => wf.TryGetProperty(name, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.True;
+
+            int smartFan = Int("smart_fan_version"), zone = Int("legion_zone_version");
+            bool custom = Bool("custom_mode_supported");
+            int tables = 0, tenPoint = 0;
+            if (wf.TryGetProperty("fan_tables", out var ft) && ft.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                foreach (var row in ft.EnumerateArray())
+                {
+                    tables++;
+                    if (row.TryGetProperty("FanTable_Data", out var f) && f.ValueKind == System.Text.Json.JsonValueKind.Array && f.GetArrayLength() == 10 &&
+                        row.TryGetProperty("SensorTable_Data", out var s) && s.ValueKind == System.Text.Json.JsonValueKind.Array && s.GetArrayLength() == 10)
+                        tenPoint++;
+                }
+            }
+
+            sb.AppendLine($"LENOVO_FAN_METHOD: {Bool("fan_method_class")}   LENOVO_FAN_TABLE_DATA: {Bool("fan_table_data_class")} ({tables} entries, {tenPoint} with 10 points)");
+            sb.AppendLine($"Smart fan version: {(smartFan < 0 ? "n/a" : smartFan)}   Legion Zone version: {(zone < 0 ? "n/a" : zone)}   Custom mode: {custom}");
+            bool versionOk = smartFan is >= 4 and <= 7 || zone is >= 1 and <= 4;
+            sb.AppendLine(custom && versionOk && tenPoint >= 2
+                ? "=> Custom fan curves through WMI look available on this model (levels 0-10 at the firmware's 10 temperatures)."
+                : "=> No WMI fan-curve support detected; EC fan tables (Gen 5/6 style) are the only route.");
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine($"(could not read: {ex.Message})");
+        }
+    }
+
     private static string BuildReport(string dir, int start, List<Sample> all)
     {
         var sb = new StringBuilder();
         string infoPath = Path.Combine(dir, "info.json");
         sb.AppendLine("LegionProbe report");
         sb.AppendLine("==================");
-        if (File.Exists(infoPath)) sb.AppendLine(File.ReadAllText(infoPath));
+        if (File.Exists(infoPath))
+        {
+            string infoText = File.ReadAllText(infoPath);
+            sb.AppendLine(infoText);
+            AppendWmiFanSummary(sb, infoText);
+        }
 
         var good = all.Where(s => s.Errors == 0).ToList();
         int len = good.Count > 0 ? good[0].Data.Length : 0;

@@ -23,6 +23,19 @@ internal static class Program
         if (args.Length > 0 && args[0].Equals("analyze", StringComparison.OrdinalIgnoreCase))
             return Analyzer.Run(args.Skip(1).ToArray());
 
+        if (args.Length > 0 && args[0].Equals("wmi", StringComparison.OrdinalIgnoreCase))
+        {
+            // Quick read-only check of the WMI fan interface; no EC access.
+            var classes = SystemInfo.WmiAll(@"root\WMI", "meta_class", "__CLASS", "__CLASS LIKE 'LENOVO%'");
+            var info = new Dictionary<string, object?> { ["lenovo_wmi_classes"] = classes, ["wmi_fan"] = WmiFanInfo.Collect(classes) };
+            string json = System.Text.Json.JsonSerializer.Serialize(info, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+            Console.WriteLine(json);
+            var summary = new System.Text.StringBuilder();
+            Analyzer.AppendWmiFanSummary(summary, json);
+            Console.WriteLine(summary.ToString());
+            return 0;
+        }
+
         if (args.Any(a => a is "-h" or "--help" or "/?"))
         {
             Console.WriteLine("""
@@ -33,6 +46,7 @@ internal static class Program
                 LegionProbe --yes               no prompts (skips GPU step, switches modes automatically)
                 LegionProbe --start C000 --length 800 --interval 2
                 LegionProbe analyze <zip|folder>   build a candidate register report from a probe zip
+                LegionProbe wmi                 check Lenovo's WMI fan-curve interface only (read-only, no EC)
                 """);
             return 0;
         }

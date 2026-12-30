@@ -31,6 +31,9 @@ Currently that's Gen 5 and Gen 6. If your model isn't supported, or temperatures
 
 Run `LegionProbe.exe --quick` for a shorter run of about 4 minutes. Ctrl+C stops early and still saves what was collected.
 
+Gen 7 and newer: also run `LegionProbe.exe wmi`. It takes a few seconds and checks whether your laptop takes fan curves
+through Lenovo's WMI interface instead of the EC. Run it as Administrator if it shows access errors.
+
 ## Send it
 Open a **New model support** issue and attach:
 - the `.zip`
@@ -50,7 +53,8 @@ LegionProbe.exe analyze LegionProbe_<model>_<date>.zip
 ```
 
 This writes `<zip>.report.txt` next to the zip, no administrator rights or Legion needed. It lists candidates for
-CPU/GPU temperature and fan RPM, the fan tables (bytes that change with the power mode), and whether the model
-matches the Gen 5/6 layout. They're candidates: confirm them against the user's HWiNFO screenshot before adding a map.
+CPU/GPU temperature and fan RPM, the fan tables (bytes that change with the power mode), whether WMI fan curves
+are supported, and whether the model matches the Gen 5/6 layout. They're candidates: confirm them against the
+user's HWiNFO screenshot before adding a map.
 
 Build the exe with `dotnet publish LegionProbe -c Release`.

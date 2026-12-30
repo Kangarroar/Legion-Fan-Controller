@@ -104,6 +104,8 @@ internal sealed class Collector
         File.WriteAllText(Path.Combine(_dir, "info.json"),
             JsonSerializer.Serialize(infoDoc, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine($"  {infoDoc["model"]} | BIOS {infoDoc["bios_version"]} | EC chip id {infoDoc["ec_chip_id"]}");
+        if (infoDoc["wmi_fan"] is Dictionary<string, object?> wf)
+            Console.WriteLine($"  WMI fan table: {(wf.TryGetValue("fan_tables", out var ft) && ft is System.Collections.ICollection c ? $"{c.Count} entries" : "not available")}");
         File.WriteAllText(Path.Combine(_dir, "options.txt"),
             $"start=0x{_o.Start:X4} length=0x{_o.Length:X} interval={_o.IntervalSec}s quick={_o.Quick} gpu={!_o.NoGpu} modes={!_o.NoModes}\n");
 
@@ -387,7 +389,7 @@ internal static class SystemInfo
     {
         var d = new Dictionary<string, object?>
         {
-            ["probe_version"] = 1,
+            ["probe_version"] = 2,
             ["collected_at"] = DateTime.Now.ToString("o"),
             ["model"] = Model(),
             ["machine_type"] = Wmi(@"root\CIMV2", "Win32_ComputerSystemProduct", "Name"),
@@ -407,8 +409,11 @@ internal static class SystemInfo
 
         var lenovoClasses = WmiAll(@"root\WMI", "meta_class", "__CLASS", "__CLASS LIKE 'LENOVO%'");
         d["lenovo_wmi_classes"] = lenovoClasses;
-        d["gamezone_wmi"] = lenovoClasses.Contains("LENOVO_GAMEZONE_DATA");
-        d["power_mode_at_start"] = PowerModeHelper.GetCurrentPowerMode().ToString();
+        bool gameZone = lenovoClasses.Contains("LENOVO_GAMEZONE_DATA");
+        d["gamezone_wmi"] = gameZone;
+        // Without GameZone WMI the helper just returns its Balanced default, which read as a real value.
+        d["power_mode_at_start"] = gameZone ? PowerModeHelper.GetCurrentPowerMode().ToString() : "unknown (no GameZone WMI)";
+        d["wmi_fan"] = WmiFanInfo.Collect(lenovoClasses);
         return d;
     }
 
@@ -418,7 +423,7 @@ internal static class SystemInfo
         return all.Count > 0 ? all[0] : "";
     }
 
-    private static List<string> WmiAll(string scope, string cls, string prop, string? where = null)
+    internal static List<string> WmiAll(string scope, string cls, string prop, string? where = null)
     {
         var list = new List<string>();
         try
