@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 namespace LegionFanController.Hardware
@@ -149,15 +150,31 @@ namespace LegionFanController.Hardware
             return output[0];
         }
 
-        public static void WriteIoPortByte(ushort port, byte value)
+        public static bool TryReadIoPortByte(ushort port, out byte value)
         {
-            if (!_initialized) return;
+            value = 0;
+            if (!_initialized) return false;
+
+            byte[] input = new byte[8];
+            BitConverter.GetBytes((long)port).CopyTo(input, 0);
+            byte[] output = new byte[8];
+
+            if (!ExecuteIoctl("ioctl_pio_inb", input, output))
+                return false;
+
+            value = output[0];
+            return true;
+        }
+
+        public static bool WriteIoPortByte(ushort port, byte value)
+        {
+            if (!_initialized) return false;
 
             byte[] input = new byte[16];
             BitConverter.GetBytes((long)port).CopyTo(input, 0);
             input[8] = value;
 
-            ExecuteIoctl("ioctl_pio_outb", input, null);
+            return ExecuteIoctl("ioctl_pio_outb", input, null);
         }
 
         public static void Shutdown()
@@ -175,6 +192,93 @@ namespace LegionFanController.Hardware
         {
             Shutdown();
             return Initialize();
+        }
+    }
+
+    /// <summary>
+    /// Serializes every indexed EC transaction (address-high, address-low, data
+    /// through ports 0x4E/0x4F). The sequence is multi-step, so two transactions
+    /// that interleave select the wrong EC address and read or write the wrong
+    /// register. Reads and writes share one in-process lock, and the system-wide
+    /// ISA bus mutex used by HWiNFO, LibreHardwareMonitor, FanControl and others
+    /// is taken as well so their polling of the same ports cannot interleave.
+    /// </summary>
+    internal static class EcBus
+    {
+        private const string IsaBusMutexName = @"Global\Access_ISABUS.HTP.Method";
+        private static readonly TimeSpan MutexTimeout = TimeSpan.FromMilliseconds(1000);
+        private static readonly object Gate = new object();
+        private static Mutex? _isaMutex;
+        private static bool _mutexResolved;
+        private static long _ioErrorCount;
+        private static long _mutexTimeouts;
+
+        /// <summary>Monotonic count of failed EC transactions. Compare before/after an operation.</summary>
+        public static long IoErrorCount => Interlocked.Read(ref _ioErrorCount);
+
+        public static void RecordIoError() => Interlocked.Increment(ref _ioErrorCount);
+
+        public static T Run<T>(Func<T> transaction)
+        {
+            lock (Gate)
+            {
+                bool owned = AcquireIsaMutex();
+                try
+                {
+                    return transaction();
+                }
+                finally
+                {
+                    if (owned)
+                    {
+                        try { _isaMutex!.ReleaseMutex(); } catch { }
+                    }
+                }
+            }
+        }
+
+        public static void Run(Action transaction) => Run(() => { transaction(); return true; });
+
+        private static bool AcquireIsaMutex()
+        {
+            if (!_mutexResolved)
+            {
+                _mutexResolved = true;
+                try
+                {
+                    _isaMutex = new Mutex(false, IsaBusMutexName);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    try { _isaMutex = Mutex.OpenExisting(IsaBusMutexName); }
+                    catch (Exception ex) { Debug.WriteLine($"ISA bus mutex unavailable: {ex.Message}"); }
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"ISA bus mutex unavailable: {ex.Message}");
+                }
+            }
+
+            if (_isaMutex == null) return false;
+
+            try
+            {
+                if (_isaMutex.WaitOne(MutexTimeout)) return true;
+
+                // Holders keep it for microseconds; a timeout means a hung holder.
+                // Go ahead rather than leave a fan-table write half done.
+                if (Interlocked.Increment(ref _mutexTimeouts) <= 5)
+                    Lenovo_Fan_Controller.Logger.Warn("ISA bus mutex wait timed out; continuing without it");
+                return false;
+            }
+            catch (AbandonedMutexException)
+            {
+                return true; // the previous holder died; we own it now
+            }
+            catch
+            {
+                return false;
+            }
         }
     }
 
@@ -199,34 +303,51 @@ namespace LegionFanController.Hardware
         /// </summary>
         public static bool Reinit()
         {
-            _initialized = PawnIODriver.Reinitialize();
+            _initialized = EcBus.Run(() => PawnIODriver.Reinitialize());
             return _initialized;
         }
 
-        public static void Cleanup() => PawnIODriver.Shutdown();
+        public static void Cleanup() => EcBus.Run(() => PawnIODriver.Shutdown());
 
         public static byte ReadECByte(ushort addr)
         {
-            if (!PawnIODriver.IsInitialized) return 0;
+            TryReadECByte(addr, out byte value);
+            return value;
+        }
 
-            lock (typeof(ECUtils))
+        /// <summary>
+        /// Reads one EC byte. Returns false if any port I/O in the transaction failed
+        /// (e.g. a stale PawnIO handle after resume), so callers can tell a real 0 from an error.
+        /// </summary>
+        public static bool TryReadECByte(ushort addr, out byte value)
+        {
+            value = 0;
+            if (!PawnIODriver.IsInitialized) return false;
+
+            byte read = 0;
+            bool ok = EcBus.Run(() =>
             {
-                PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2E);
-                PawnIODriver.WriteIoPortByte(EC_DATA_PORT, 0x11);
-                PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2F);
-                PawnIODriver.WriteIoPortByte(EC_DATA_PORT, (byte)((addr >> 8) & 0xFF));
+                bool okInner = true;
+                okInner &= PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2E);
+                okInner &= PawnIODriver.WriteIoPortByte(EC_DATA_PORT, 0x11);
+                okInner &= PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2F);
+                okInner &= PawnIODriver.WriteIoPortByte(EC_DATA_PORT, (byte)((addr >> 8) & 0xFF));
 
-                PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2E);
-                PawnIODriver.WriteIoPortByte(EC_DATA_PORT, 0x10);
-                PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2F);
-                PawnIODriver.WriteIoPortByte(EC_DATA_PORT, (byte)(addr & 0xFF));
+                okInner &= PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2E);
+                okInner &= PawnIODriver.WriteIoPortByte(EC_DATA_PORT, 0x10);
+                okInner &= PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2F);
+                okInner &= PawnIODriver.WriteIoPortByte(EC_DATA_PORT, (byte)(addr & 0xFF));
 
-                PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2E);
-                PawnIODriver.WriteIoPortByte(EC_DATA_PORT, 0x12);
-                PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2F);
+                okInner &= PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2E);
+                okInner &= PawnIODriver.WriteIoPortByte(EC_DATA_PORT, 0x12);
+                okInner &= PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2F);
 
-                return PawnIODriver.ReadIoPortByte(EC_DATA_PORT);
-            }
+                return okInner && PawnIODriver.TryReadIoPortByte(EC_DATA_PORT, out read);
+            });
+
+            value = read;
+            if (!ok) EcBus.RecordIoError();
+            return ok;
         }
 
         private static ushort ReadECWord(ushort lsbAddr, ushort msbAddr)
@@ -275,6 +396,21 @@ namespace LegionFanController.Hardware
         {
             return ReadECByte((ushort)ECRegister.VRM_TEMP);
         }
+
+        /// <summary>EC chip id from 0x2000/0x2001 (e.g. 0x8227), or null if the read failed.</summary>
+        public static ushort? ReadChipId()
+        {
+            if (!TryReadECByte(0x2000, out byte hi) || !TryReadECByte(0x2001, out byte lo)) return null;
+            return (ushort)((hi << 8) | lo);
+        }
+
+        /// <summary>
+        /// Chips whose fan tables are known to sit at the Gen5/Gen6 addresses this app writes.
+        /// Newer Legions (e.g. 0x5507 / 0x5508 / 0x5263, Gen 8-10) mostly keep fan curves
+        /// behind WMI and hold other data (power limits, ...) at these addresses.
+        /// </summary>
+        public static bool IsKnownCompatibleChip(ushort chipId) =>
+            chipId is 0x5570 or 0x5571 or 0x8226 or 0x8227;
 
         public static int DetectLegionGen()
         {

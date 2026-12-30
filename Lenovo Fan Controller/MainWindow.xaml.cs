@@ -15,6 +15,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
 using WinRT.Interop;
@@ -43,6 +44,9 @@ namespace Lenovo_Fan_Controller
         private DispatcherTimer _monitoringTimer;
         private PowerModeListener _powerModeListener;
 
+        // Only one ContentDialog may be open per XamlRoot; opening a second throws.
+        private readonly SemaphoreSlim _dialogGate = new SemaphoreSlim(1, 1);
+
         private IntPtr _hwnd;
         private IntPtr _oldWndProc;
         private WndProcDelegate _wndProcDelegate;
@@ -55,6 +59,12 @@ namespace Lenovo_Fan_Controller
         private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
         [DllImport("user32.dll")]
         private static extern IntPtr CallWindowProc(IntPtr lpPrevWndFunc, IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr hWnd);
+
+        // Layout is designed for 1000x800 effective pixels; AppWindow sizes are physical.
+        private const int DesignWidth = 1000;
+        private const int DesignHeight = 800;
 
         private const int GWLP_WNDPROC = -4;
         private const uint WM_SYSCOMMAND = 0x0112;
@@ -181,20 +191,10 @@ namespace Lenovo_Fan_Controller
 
             if (_isExiting)
             {
-                try
-                {
-                    ECUtils.Cleanup();
-                    foreach (var process in Process.GetProcessesByName("FanControl"))
-                    {
-                        try
-                        {
-                            process.Kill();
-                            process.WaitForExit(1000);
-                        }
-                        catch { }
-                    }
-                }
-                catch { }
+                // The old WinRing0 build used to kill "FanControl" helper processes
+                // here, which also killed the unrelated FanControl app (Rem0o).
+                try { ECUtils.Cleanup(); } catch { }
+                Logger.Info("Exiting");
 
                 TrayIcon?.Dispose();
                 return;
@@ -207,12 +207,12 @@ namespace Lenovo_Fan_Controller
         private void SetWindowProperties()
         {
             var hWnd = WindowNative.GetWindowHandle(this);
+            _hwnd = hWnd;
             var windowId = Win32Interop.GetWindowIdFromWindow(hWnd);
             _appWindow = AppWindow.GetFromWindowId(windowId);
 
             var displayArea = DisplayArea.GetFromWindowId(windowId, DisplayAreaFallback.Primary);
-            var width = 1000;
-            var height = 800;
+            var (width, height) = GetDefaultWindowSize();
             _appWindow.MoveAndResize(new Windows.Graphics.RectInt32(
                 (displayArea.WorkArea.Width - width) / 2,
                 (displayArea.WorkArea.Height - height) / 2,
@@ -232,11 +232,44 @@ namespace Lenovo_Fan_Controller
                 overlapped.IsResizable = true;
             }
 
-            _hwnd = hWnd;
             _wndProcDelegate = WndProc;
             _oldWndProc = SetWindowLongPtr(_hwnd, GWLP_WNDPROC, Marshal.GetFunctionPointerForDelegate(_wndProcDelegate));
 
             _appWindow.Changed += AppWindow_Changed;
+        }
+
+        /// <summary>
+        /// Default window size in physical pixels: the 1000x800 design size scaled
+        /// by the monitor DPI (at 150% scaling an unscaled 1000x800 window only
+        /// shows 667x533 of layout and cuts off the curve editor), shrunk to fit the
+        /// work area on small screens.
+        /// </summary>
+        private (int Width, int Height) GetDefaultWindowSize()
+        {
+            double scale = 1.0;
+            try
+            {
+                uint dpi = _hwnd != IntPtr.Zero ? GetDpiForWindow(_hwnd) : 96;
+                if (dpi > 0) scale = dpi / 96.0;
+            }
+            catch { }
+
+            int width = (int)Math.Round(DesignWidth * scale);
+            int height = (int)Math.Round(DesignHeight * scale);
+
+            try
+            {
+                var area = DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
+                if (area.Width > 0 && area.Height > 0 && (width > area.Width || height > area.Height))
+                {
+                    double fit = Math.Min(area.Width / (double)width, area.Height / (double)height);
+                    width = (int)(width * fit);
+                    height = (int)(height * fit);
+                }
+            }
+            catch { }
+
+            return (width, height);
         }
 
         private IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
@@ -269,15 +302,18 @@ namespace Lenovo_Fan_Controller
 
                 bool needsResize = false;
                 const double targetRatio = 1.25; // 1000 / 800
+                var (defaultWidth, defaultHeight) = GetDefaultWindowSize();
+                int minWidth = (int)(defaultWidth * 0.8);
+                int minHeight = (int)(defaultHeight * 0.8);
 
                 // Maintain aspect ratio
                 if (!SettingsManager.GetAllowResizing())
                 {
-                    // If resizing is locked, force back to default 1000x800
-                    if (newWidth != 1000 || newHeight != 800)
+                    // If resizing is locked, force back to the DPI-scaled default size
+                    if (newWidth != defaultWidth || newHeight != defaultHeight)
                     {
-                        newWidth = 1000;
-                        newHeight = 800;
+                        newWidth = defaultWidth;
+                        newHeight = defaultHeight;
                         needsResize = true;
                     }
                 }
@@ -293,29 +329,29 @@ namespace Lenovo_Fan_Controller
                 }
 
                 // Enforce Min Size
-                if (newWidth < 800)
+                if (newWidth < minWidth)
                 {
-                    newWidth = 800;
+                    newWidth = minWidth;
                     newHeight = (int)(newWidth / targetRatio);
                     needsResize = true;
                 }
-                if (newHeight < 640)
+                if (newHeight < minHeight)
                 {
-                    newHeight = 640;
+                    newHeight = minHeight;
                     newWidth = (int)(newHeight * targetRatio);
                     needsResize = true;
                 }
 
                 // Enforce Max Size
-                if (newWidth > 1000)
+                if (newWidth > defaultWidth)
                 {
-                    newWidth = 1000;
+                    newWidth = defaultWidth;
                     newHeight = (int)(newWidth / targetRatio);
                     needsResize = true;
                 }
-                if (newHeight > 800)
+                if (newHeight > defaultHeight)
                 {
-                    newHeight = 800;
+                    newHeight = defaultHeight;
                     newWidth = (int)(newHeight * targetRatio);
                     needsResize = true;
                 }
@@ -488,7 +524,7 @@ namespace Lenovo_Fan_Controller
                 XamlRoot = this.Content?.XamlRoot
             };
 
-            var result = await dialog.ShowAsync();
+            var result = await ShowDialogSerializedAsync(dialog);
 
             if (result == ContentDialogResult.Primary)
             {
@@ -505,11 +541,12 @@ namespace Lenovo_Fan_Controller
                 {
                     if (_appWindow.Presenter is OverlappedPresenter overlapped && overlapped.State != OverlappedPresenterState.Maximized)
                     {
+                        var (defaultWidth, defaultHeight) = GetDefaultWindowSize();
                         _isInternalResize = true;
-                        _appWindow.Resize(new Windows.Graphics.SizeInt32(1000, 800));
+                        _appWindow.Resize(new Windows.Graphics.SizeInt32(defaultWidth, defaultHeight));
                         _isInternalResize = false;
-                        _lastWidth = 1000;
-                        _lastHeight = 800;
+                        _lastWidth = defaultWidth;
+                        _lastHeight = defaultHeight;
                     }
                 }
 
@@ -666,7 +703,7 @@ namespace Lenovo_Fan_Controller
                 XamlRoot = this.Content?.XamlRoot
             };
 
-            var result = await dialog.ShowAsync();
+            var result = await ShowDialogSerializedAsync(dialog);
 
             if (result == ContentDialogResult.Primary)
             {
@@ -706,7 +743,7 @@ namespace Lenovo_Fan_Controller
                 XamlRoot = this.Content?.XamlRoot
             };
 
-            var showTask = progressDialog.ShowAsync();
+            var showTask = ShowDialogSerializedAsync(progressDialog);
 
             string lastErrorMessage = "";
             bool success = await PawnIOInstaller.InstallAsync(msg =>
@@ -812,7 +849,7 @@ namespace Lenovo_Fan_Controller
                 XamlRoot = this.Content?.XamlRoot
             };
 
-            var result = await dialog.ShowAsync();
+            var result = await ShowDialogSerializedAsync(dialog);
 
             if (result == ContentDialogResult.Primary)
             {
@@ -1079,7 +1116,7 @@ namespace Lenovo_Fan_Controller
 
                     if (dialog.XamlRoot != null)
                     {
-                        await dialog.ShowAsync();
+                        await ShowDialogSerializedAsync(dialog);
                     }
                 });
             }
@@ -1552,7 +1589,7 @@ hst_temps_ramp_down : 28 48 53 63 68";
                 XamlRoot = this.Content?.XamlRoot
             };
 
-            return await dialog.ShowAsync();
+            return await ShowDialogSerializedAsync(dialog);
         }
 
         private void SaveConfig()
@@ -2400,7 +2437,7 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
                 XamlRoot = this.Content?.XamlRoot
             };
 
-            var result = await dialog.ShowAsync();
+            var result = await ShowDialogSerializedAsync(dialog);
 
             if (result == ContentDialogResult.Primary)
             {
@@ -2505,11 +2542,16 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
 
                     if (!success)
                     {
+                        string detail = string.IsNullOrEmpty(PowerModeHelper.LastError)
+                            ? ""
+                            : $"\n\nDetails: {PowerModeHelper.LastError}";
+                        Logger.Warn($"Power mode change to {powerMode} failed{detail.Replace("\n", " ")}");
                         await ShowDialogSafeAsync("Error",
                             "Failed to change power mode. Please ensure:\n" +
                             "1. You're running as Administrator\n" +
-                            "2. Lenovo Vantage/WMI services are running\n" +
-                            "3. Your model supports power mode switching");
+                            "2. Lenovo Vantage/WMI services are running (Legion Toolkit can also be used, but not both changing modes at once)\n" +
+                            "3. Your model supports power mode switching (or use Fn+Q; the app follows it)" +
+                            detail);
 
                         return;
                     }
@@ -2657,6 +2699,7 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
 
         private async void ShowErrorDialog(string title, string message)
         {
+            Logger.Warn($"{title}: {message}");
             var dialog = new ContentDialog
             {
                 Title = title,
@@ -2664,12 +2707,7 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
                 CloseButtonText = "OK"
             };
 
-            if (this.Content != null)
-            {
-                dialog.XamlRoot = this.Content.XamlRoot;
-            }
-
-            _ = await dialog.ShowAsync();
+            _ = await ShowDialogSerializedAsync(dialog);
         }
 
         private async void ShowSuccessDialog(string title, string message)
@@ -2678,10 +2716,36 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
             {
                 Title = title,
                 Content = message,
-                CloseButtonText = "OK",
-                XamlRoot = this.Content.XamlRoot
+                CloseButtonText = "OK"
             };
-            await dialog.ShowAsync();
+            await ShowDialogSerializedAsync(dialog);
+        }
+
+        /// <summary>
+        /// Shows dialogs one at a time. WinUI throws if a second ContentDialog opens
+        /// while one is visible (e.g. a resume/watchdog error while Settings is open),
+        /// and in async void handlers that exception would take the app down.
+        /// </summary>
+        private async Task<ContentDialogResult> ShowDialogSerializedAsync(ContentDialog dialog)
+        {
+            await _dialogGate.WaitAsync();
+            try
+            {
+                dialog.XamlRoot ??= _xamlRoot ?? this.Content?.XamlRoot;
+                if (dialog.XamlRoot == null || _isExiting)
+                    return ContentDialogResult.None;
+
+                return await dialog.ShowAsync();
+            }
+            catch (Exception ex)
+            {
+                Logger.Error($"Dialog '{dialog.Title}' failed", ex);
+                return ContentDialogResult.None;
+            }
+            finally
+            {
+                _dialogGate.Release();
+            }
         }
 
         #endregion

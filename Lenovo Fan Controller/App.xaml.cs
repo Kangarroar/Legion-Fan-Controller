@@ -17,6 +17,17 @@ namespace Lenovo_Fan_Controller
         {
             this.InitializeComponent();
             InitializePaths();
+
+            Logger.Info("Legion Fan Controller starting");
+            this.UnhandledException += (s, e) =>
+            {
+                // Log instead of dying silently: a crash leaves fan control to the
+                // firmware with no trace of why. Keep the tray app alive.
+                Logger.Error($"Unhandled exception: {e.Message}", e.Exception);
+                e.Handled = true;
+            };
+            AppDomain.CurrentDomain.UnhandledException += (s, e) =>
+                Logger.Error("Fatal unhandled exception", e.ExceptionObject as Exception);
             //InitializeConfigFiles();
 
         }

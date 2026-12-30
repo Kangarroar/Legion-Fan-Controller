@@ -14,6 +14,9 @@ public static class PowerModeHelper
         Custom = 255
     }
 
+    /// <summary>Last WMI failure message from SetPowerModeAndWaitAsync, for the error dialog and log.</summary>
+    public static string LastError { get; private set; } = "";
+
     public static bool SetPowerMode(LegionPowerMode mode)
     {
         ManagementScope scope = null;
@@ -47,6 +50,7 @@ public static class PowerModeHelper
 
     public static async Task<bool> SetPowerModeAndWaitAsync(LegionPowerMode mode, int legionGen, int timeoutMs = 2000)
     {
+        LastError = "";
         try
         {
             // Select registers based on generation
@@ -84,7 +88,11 @@ public static class PowerModeHelper
                 break;
             }
 
-            if (!invoked) return false;
+            if (!invoked)
+            {
+                LastError = "No LENOVO_GAMEZONE_DATA WMI instance found (root\\WMI).";
+                return false;
+            }
 
             // Poll for change
             int elapsed = 0;
@@ -110,9 +118,12 @@ public static class PowerModeHelper
             Debug.WriteLine($"EC mode change timeout (Gen{legionGen})");
             return true;
         }
-        catch (ManagementException ex)
+        catch (Exception ex)
         {
-            Debug.WriteLine($"WMI Error: {ex.Message}");
+            // Not only ManagementException: COMException/UnauthorizedAccessException
+            // from WMI used to escape and crash the click handler.
+            LastError = $"{ex.GetType().Name}: {ex.Message}";
+            Debug.WriteLine($"WMI Error: {LastError}");
             return false;
         }
     }

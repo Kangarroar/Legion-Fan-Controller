@@ -11,25 +11,32 @@ namespace LegionFanController.Hardware
         private const ushort EC_ADDR_PORT = 0x4E;
         private const ushort EC_DATA_PORT = 0x4F;
 
-        public static void WriteECByte(ushort addr, byte value)
+        public static bool WriteECByte(ushort addr, byte value)
         {
-            lock (typeof(ECWriter))
+            // Same lock as ECUtils.ReadECByte: an interleaved read would move the
+            // EC address pointer mid-write and the value would land elsewhere.
+            bool ok = EcBus.Run(() =>
             {
-                PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2E);
-                PawnIODriver.WriteIoPortByte(EC_DATA_PORT, 0x11);
-                PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2F);
-                PawnIODriver.WriteIoPortByte(EC_DATA_PORT, (byte)((addr >> 8) & 0xFF));
+                bool okInner = true;
+                okInner &= PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2E);
+                okInner &= PawnIODriver.WriteIoPortByte(EC_DATA_PORT, 0x11);
+                okInner &= PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2F);
+                okInner &= PawnIODriver.WriteIoPortByte(EC_DATA_PORT, (byte)((addr >> 8) & 0xFF));
 
-                PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2E);
-                PawnIODriver.WriteIoPortByte(EC_DATA_PORT, 0x10);
-                PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2F);
-                PawnIODriver.WriteIoPortByte(EC_DATA_PORT, (byte)(addr & 0xFF));
+                okInner &= PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2E);
+                okInner &= PawnIODriver.WriteIoPortByte(EC_DATA_PORT, 0x10);
+                okInner &= PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2F);
+                okInner &= PawnIODriver.WriteIoPortByte(EC_DATA_PORT, (byte)(addr & 0xFF));
 
-                PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2E);
-                PawnIODriver.WriteIoPortByte(EC_DATA_PORT, 0x12);
-                PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2F);
-                PawnIODriver.WriteIoPortByte(EC_DATA_PORT, value);
-            }
+                okInner &= PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2E);
+                okInner &= PawnIODriver.WriteIoPortByte(EC_DATA_PORT, 0x12);
+                okInner &= PawnIODriver.WriteIoPortByte(EC_ADDR_PORT, 0x2F);
+                okInner &= PawnIODriver.WriteIoPortByte(EC_DATA_PORT, value);
+                return okInner;
+            });
+
+            if (!ok) EcBus.RecordIoError();
+            return ok;
         }
 
         private static void WriteECByteArray(ushort startAddr, byte[] data)
@@ -81,14 +88,14 @@ namespace LegionFanController.Hardware
             WriteECByteArray(rampDownStartAddr, PadValues(rampDownValues, 10, 0));
         }
 
-        private static byte[] PadValues(byte[] values, int length, byte emptyValue)
+        internal static byte[] PadValues(byte[] values, int length, byte emptyValue)
         {
             byte[] result = Enumerable.Repeat(emptyValue, length).ToArray();
             Array.Copy(values, result, Math.Min(values.Length, length));
             return result;
         }
 
-        private static byte[] PadWithLastValue(byte[] values, int length, byte emptyValue)
+        internal static byte[] PadWithLastValue(byte[] values, int length, byte emptyValue)
         {
             byte fillValue = values.Length > 0 ? values[Math.Min(values.Length, length) - 1] : emptyValue;
             return PadValues(values, length, fillValue);
