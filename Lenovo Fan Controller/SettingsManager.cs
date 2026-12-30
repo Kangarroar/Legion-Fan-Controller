@@ -18,6 +18,8 @@ namespace Lenovo_Fan_Controller
         private const string HandBackOnExitKey = "HandBackOnExit";
         private const string AllowUnknownEcKey = "AllowUnknownEc";
         private const string SeparateFanCurvesKey = "SeparateFanCurves";
+        private const string MeasuredCpuMaxRpmKey = "MeasuredCpuMaxRpm";
+        private const string MeasuredGpuMaxRpmKey = "MeasuredGpuMaxRpm";
 
         // Default values
         public const bool DefaultShowGpuTemp = true;
@@ -172,11 +174,49 @@ namespace Lenovo_Fan_Controller
         public static void SetSeparateFanCurves(bool value) => SetBoolSetting(SeparateFanCurvesKey, value);
 
         /// <summary>
-        /// Gets the maximum RPM value based on settings
+        /// Top of the RPM scale: the higher measured fan speed if "Measure max RPM" was run,
+        /// otherwise the fixed 4500 (or 5000 with the old unlock setting).
         /// </summary>
         public static int GetMaxRpm()
         {
+            if (GetMeasuredMaxRpm() is { } m) return Math.Max(m.Cpu, m.Gpu);
             return GetUnlockMaxRpm() ? UnlockedMaxRpm : NormalMaxRpm;
+        }
+
+        /// <summary>Each fan's top speed measured at firmware full speed, or null if never measured.</summary>
+        public static (int Cpu, int Gpu)? GetMeasuredMaxRpm()
+        {
+            int cpu = GetIntSetting(MeasuredCpuMaxRpmKey), gpu = GetIntSetting(MeasuredGpuMaxRpmKey);
+            return cpu > 0 && gpu > 0 ? (cpu, gpu) : null;
+        }
+
+        public static void SetMeasuredMaxRpm((int Cpu, int Gpu)? value)
+        {
+            try
+            {
+                using var regKey = Registry.CurrentUser.CreateSubKey(RegistryKeyPath);
+                if (value is { } v)
+                {
+                    regKey?.SetValue(MeasuredCpuMaxRpmKey, v.Cpu, RegistryValueKind.DWord);
+                    regKey?.SetValue(MeasuredGpuMaxRpmKey, v.Gpu, RegistryValueKind.DWord);
+                }
+                else
+                {
+                    regKey?.DeleteValue(MeasuredCpuMaxRpmKey, false);
+                    regKey?.DeleteValue(MeasuredGpuMaxRpmKey, false);
+                }
+            }
+            catch { }
+        }
+
+        private static int GetIntSetting(string key)
+        {
+            try
+            {
+                using var regKey = Registry.CurrentUser.OpenSubKey(RegistryKeyPath);
+                return regKey?.GetValue(key) is int value ? value : 0;
+            }
+            catch { return 0; }
         }
 
         private static bool GetBoolSetting(string key, bool defaultValue)

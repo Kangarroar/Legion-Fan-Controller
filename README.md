@@ -50,14 +50,20 @@ You may check the [Wiki](https://github.com/Kangarroar/Legion-Fan-Controller/wik
 
 ## Settings
 
-* **Start Minimized to Tray:** starts hidden in the tray
-* **Lock Fan Curve Points:** prevents adding/removing points
-* **Enable Safeguards:** keeps at least 2000 RPM above 80° and on the last point
-* **Re-apply fan curve if the firmware resets it:** the curve watchdog, on by default
+Settings opens as a panel on the right, hover the ⓘ for a short hint.
+
+* **Start minimized to tray:** starts hidden in the tray
+* **Lock curve points:** no dragging, adding or removing points
 * **Separate GPU fan speed:** the GPU curve gets its own RPM per point. Both fans still move through the same points, whichever temperature (CPU, GPU or heatsink) gets there first
-* **On exit, give fan control back to Lenovo:** switches power mode and back when you exit so the stock fan table is loaded again, on by default
-* **Unlock Max RPM ⚠️:** raises the limit from 4500 to 5000 RPM
-* **Allow fan writes on an unrecognized EC ⚠️:** only shows up on laptops the app doesn't recognize, only enable it if you know your model uses the Gen 5/6 layout
+* **Ramp-down offset:** how many degrees below each point the fans slow down again, 3 by default
+* **Keep my curve applied:** the curve watchdog, on by default
+* **Give fans back to Lenovo on exit:** switches power mode and back when you exit so the stock fan table is loaded again, on by default
+
+**Advanced ⚠️** (collapsed by default)
+
+* **Safeguards:** keeps at least 2000 RPM above 80° and on the last point
+* **Max RPM → Measure:** runs the fans at full speed with Lenovo's own switch for up to 30 seconds and reads how fast each fan really goes, that becomes your limit instead of 4500. Nothing gets written to the fan table while measuring. If your model doesn't have the switch it tells you and keeps 4500
+* **Allow fan writes on an unrecognized EC:** only shows up on laptops the app doesn't recognize, only enable it if you know your model uses the Gen 5/6 layout
 
 ---
 

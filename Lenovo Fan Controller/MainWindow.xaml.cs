@@ -228,6 +228,7 @@ namespace Lenovo_Fan_Controller
                 // The old WinRing0 build used to kill "FanControl" helper processes
                 // here, which also killed the unrelated FanControl app (Rem0o).
                 try { if (_maxFansOn) SetMaxFans(false); } catch { }
+                try { if (_measuringMaxRpm) FanFullSpeed.Set(false); } catch { }
                 try { ECUtils.Cleanup(); } catch { }
                 Logger.Info("Exiting");
 
@@ -639,7 +640,58 @@ namespace Lenovo_Fan_Controller
             var curveWatchdogCheckBox = new CheckBox { Content = "Keep my curve applied", IsChecked = SettingsManager.GetCurveWatchdog() };
             var handBackCheckBox = new CheckBox { Content = "Give fans back to Lenovo on exit", IsChecked = SettingsManager.GetHandBackOnExit() };
 
-            var unlockMaxRpmCheckBox = new CheckBox { Content = "Unlock max RPM ⚠️", IsChecked = SettingsManager.GetUnlockMaxRpm(), Foreground = warnBrush };
+            // Max RPM: measured values (or a reset) only take effect on Save, like the rest.
+            var pendingMeasured = SettingsManager.GetMeasuredMaxRpm();
+            bool pendingUnlock = SettingsManager.GetUnlockMaxRpm();
+            var maxRpmText = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+            var measureStatus = new TextBlock
+            {
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = ThemeBrush("secondary"),
+                Visibility = Visibility.Collapsed
+            };
+            var measureButton = new Button { Content = "Measure", IsEnabled = !_measuringMaxRpm };
+            ToolTipService.SetToolTip(measureButton, "Runs the fans at full speed for up to 30 s and reads how fast they go.");
+            var resetMaxRpmButton = new HyperlinkButton { Content = "Reset", VerticalAlignment = VerticalAlignment.Center };
+            void RefreshMaxRpm()
+            {
+                maxRpmText.Text = pendingMeasured is { } m ? $"Max RPM: CPU {m.Cpu} · GPU {m.Gpu}"
+                    : pendingUnlock ? $"Max RPM: {SettingsManager.UnlockedMaxRpm} (unlocked)"
+                    : $"Max RPM: {SettingsManager.NormalMaxRpm} (default)";
+                resetMaxRpmButton.Visibility = pendingMeasured != null || pendingUnlock ? Visibility.Visible : Visibility.Collapsed;
+            }
+            void ShowMeasureStatus(string text)
+            {
+                measureStatus.Text = text;
+                measureStatus.Visibility = Visibility.Visible;
+            }
+            RefreshMaxRpm();
+            measureButton.Click += async (s, e) =>
+            {
+                if (_maxFansOn) { ShowMeasureStatus("Turn Turbo off first."); return; }
+                if (_ecWritesBlocked) { ShowMeasureStatus("Fan control is blocked on this EC."); return; }
+                measureButton.IsEnabled = false;
+                var result = await MeasureMaxRpmAsync(ShowMeasureStatus);
+                measureButton.IsEnabled = true;
+                if (result is { } r)
+                {
+                    pendingMeasured = r;
+                    RefreshMaxRpm();
+                    ShowMeasureStatus("Applies on Save.");
+                }
+                else
+                {
+                    ShowMeasureStatus(_measureMaxRpmError);
+                }
+            };
+            resetMaxRpmButton.Click += (s, e) =>
+            {
+                pendingMeasured = null;
+                pendingUnlock = false;
+                RefreshMaxRpm();
+                ShowMeasureStatus("Back to the default limit on Save.");
+            };
             bool knownChip = _ecChipId.HasValue && ECUtils.IsKnownCompatibleChip(_ecChipId.Value);
             var allowUnknownEcCheckBox = new CheckBox
             {
@@ -672,7 +724,6 @@ namespace Lenovo_Fan_Controller
 
             host.Children.Add(SettingsHeader("Fan curve"));
             host.Children.Add(SettingsOption(lockPointsCheckBox, "No dragging, adding or removing points."));
-            host.Children.Add(SettingsOption(enableSafeguardsCheckBox, "Last point and points over 80 °C: 2000 RPM minimum."));
             host.Children.Add(SettingsOption(separateFansCheckBox, "GPU curve sets its own RPM."));
             ToolTipService.SetToolTip(hysteresisBox, "Fans slow down this many °C below each step. Default 3.");
             host.Children.Add(hysteresisBox);
@@ -681,18 +732,36 @@ namespace Lenovo_Fan_Controller
             host.Children.Add(SettingsOption(curveWatchdogCheckBox, "Re-applies it after sleep, Fn+Q or other apps."));
             host.Children.Add(SettingsOption(handBackCheckBox, "Restores the stock curve for other tools."));
 
-            host.Children.Add(SettingsHeader("Advanced"));
-            host.Children.Add(SettingsOption(unlockMaxRpmCheckBox, $"{SettingsManager.NormalMaxRpm} → {SettingsManager.UnlockedMaxRpm} RPM."));
-            host.Children.Add(SettingsOption(allowUnknownEcCheckBox, $"EC {chipText} isn't a known Gen 5/6 chip."));
+            // Settings that can hurt (or confuse) the fans live in a collapsed section.
+            var advancedPanel = new StackPanel { Spacing = 4 };
+            advancedPanel.Children.Add(SettingsOption(enableSafeguardsCheckBox, "Last point and points over 80 °C: 2000 RPM minimum."));
+            var maxRpmRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Margin = new Thickness(0, 8, 0, 0) };
+            maxRpmRow.Children.Add(maxRpmText);
+            maxRpmRow.Children.Add(measureButton);
+            maxRpmRow.Children.Add(resetMaxRpmButton);
+            advancedPanel.Children.Add(maxRpmRow);
+            advancedPanel.Children.Add(measureStatus);
+            advancedPanel.Children.Add(SettingsOption(allowUnknownEcCheckBox, $"EC {chipText} isn't a known Gen 5/6 chip."));
+            host.Children.Add(new Expander
+            {
+                Header = "Advanced ⚠️",
+                Content = advancedPanel,
+                IsExpanded = !knownChip && SettingsManager.GetAllowUnknownEc(),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                MinWidth = 440,
+                Margin = new Thickness(0, 20, 0, 0)
+            });
             host.Children.Add(openLogsButton);
 
             _applySettings = () =>
             {
-                bool maxRpmChanged = SettingsManager.GetUnlockMaxRpm() != (unlockMaxRpmCheckBox.IsChecked == true);
+                SettingsManager.SetMeasuredMaxRpm(pendingMeasured);
+                SettingsManager.SetUnlockMaxRpm(pendingUnlock);
+                bool maxRpmChanged = SettingsManager.GetMaxRpm() != MAX_RPM;
                 bool startMinimizedChanged = SettingsManager.GetStartMinimized() != (startMinimizedCheckBox.IsChecked == true);
 
                 SettingsManager.SetStartMinimized(startMinimizedCheckBox.IsChecked == true);
-                SettingsManager.SetUnlockMaxRpm(unlockMaxRpmCheckBox.IsChecked == true);
                 SettingsManager.SetLockPoints(lockPointsCheckBox.IsChecked == true);
                 SettingsManager.SetEnableSafeguards(enableSafeguardsCheckBox.IsChecked == true);
                 SettingsManager.SetAllowResizing(allowResizingCheckBox.IsChecked == true);
@@ -1265,6 +1334,83 @@ namespace Lenovo_Fan_Controller
             return c;
         }
 
+        private bool _measuringMaxRpm;
+        private string _measureMaxRpmError = "";
+
+        /// <summary>
+        /// Finds each fan's real top speed without writing anything to the fan table:
+        /// Lenovo's own full-speed switch runs both fans flat out, we read the tachs until
+        /// they settle, then switch it off. Returns null (see _measureMaxRpmError) if the
+        /// model has no such switch or the readings make no sense.
+        /// </summary>
+        private async Task<(int Cpu, int Gpu)?> MeasureMaxRpmAsync(Action<string> progress)
+        {
+            if (_measuringMaxRpm) { _measureMaxRpmError = "Already measuring."; return null; }
+            _measuringMaxRpm = true;
+            bool switchedOn = false;
+            try
+            {
+                progress("Fans to full speed…");
+                switchedOn = await Task.Run(() => FanFullSpeed.Set(true));
+                if (!switchedOn)
+                {
+                    _measureMaxRpmError = "This model has no firmware full-speed switch, so it can't be measured safely. Limits stay as they are.";
+                    Logger.Warn($"Measure max RPM: full speed unavailable ({FanFullSpeed.LastError})");
+                    return null;
+                }
+                Logger.Info("Measure max RPM: firmware full speed on");
+
+                var cpu = new List<int>();
+                var gpu = new List<int>();
+                var clock = Stopwatch.StartNew();
+                while (clock.Elapsed.TotalSeconds < 30)
+                {
+                    await Task.Delay(500);
+                    if (_isExiting) { _measureMaxRpmError = "Cancelled."; return null; }
+                    cpu.Add(ECUtils.ReadFan1Rpm());
+                    gpu.Add(ECUtils.ReadFan2Rpm());
+                    progress($"Fans at full speed… {clock.Elapsed.TotalSeconds:0} s  (CPU {cpu[^1]} · GPU {gpu[^1]})");
+                    if (clock.Elapsed.TotalSeconds >= 8 && IsSteady(cpu) && IsSteady(gpu)) break;
+                }
+
+                int cpuMax = SteadyRpm(cpu), gpuMax = SteadyRpm(gpu);
+                Logger.Info($"Measure max RPM: CPU {cpuMax}, GPU {gpuMax} after {clock.Elapsed.TotalSeconds:0} s");
+                if (cpuMax < 2500 || gpuMax < 2500 || cpuMax > 9000 || gpuMax > 9000)
+                {
+                    _measureMaxRpmError = $"Readings looked wrong (CPU {cpuMax} · GPU {gpuMax}). Nothing changed.";
+                    return null;
+                }
+                return (cpuMax / 100 * 100, gpuMax / 100 * 100);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("Measure max RPM failed", ex);
+                _measureMaxRpmError = "Measuring failed. See the log.";
+                return null;
+            }
+            finally
+            {
+                if (switchedOn && !await Task.Run(() => FanFullSpeed.Set(false)))
+                    Logger.Warn($"Measure max RPM: full speed did not report off ({FanFullSpeed.LastError})");
+                _measuringMaxRpm = false;
+            }
+        }
+
+        // Last 8 readings (4 s) within 150 RPM of each other.
+        private static bool IsSteady(List<int> samples)
+        {
+            if (samples.Count < 8) return false;
+            var last = samples.Skip(samples.Count - 8).ToList();
+            return last.Min() > 0 && last.Max() - last.Min() <= 150;
+        }
+
+        // Median of the last 8 non-zero readings, so one odd tach read doesn't count.
+        private static int SteadyRpm(List<int> samples)
+        {
+            var last = samples.Where(v => v > 0).Skip(Math.Max(0, samples.Count(v => v > 0) - 8)).OrderBy(v => v).ToList();
+            return last.Count == 0 ? 0 : last[last.Count / 2];
+        }
+
         private void MaxFansBtn_Click(object sender, RoutedEventArgs e)
         {
             SetMaxFans(MaxFansBtn.IsChecked == true);
@@ -1272,6 +1418,11 @@ namespace Lenovo_Fan_Controller
 
         private void SetMaxFans(bool on)
         {
+            if (on && _measuringMaxRpm)
+            {
+                if (MaxFansBtn != null) MaxFansBtn.IsChecked = false;
+                return; // the measurement owns the full-speed switch until it finishes
+            }
             if (on == _maxFansOn)
             {
                 if (MaxFansBtn != null) MaxFansBtn.IsChecked = on;
@@ -1854,10 +2005,15 @@ hst_temps_ramp_down : 28 48 53 63 68";
                 File.WriteAllText(backupPath, defaultContent);
             }
 
+            // With a measured max, never ask a fan for more than it reached at full speed
+            // (fan_rpm_points / 0xC551 is the GPU fan, fan2 / 0xC541 the CPU fan).
+            var measuredMax = SettingsManager.GetMeasuredMaxRpm();
+            int gpuFanCap = measuredMax?.Gpu ?? int.MaxValue;
+            int cpuFanCap = measuredMax?.Cpu ?? int.MaxValue;
             byte[] fan1RpmPoints = cfg.FanRpmPoints
-                .Select(rpm => (byte)Math.Clamp(rpm / 100, 0, 255)).ToArray();
+                .Select(rpm => (byte)Math.Clamp(Math.Min(rpm, gpuFanCap) / 100, 0, 255)).ToArray();
             byte[] fan2RpmPoints = cfg.Fan2RpmPoints
-                .Select(rpm => (byte)Math.Clamp(rpm / 100, 0, 255)).ToArray();
+                .Select(rpm => (byte)Math.Clamp(Math.Min(rpm, cpuFanCap) / 100, 0, 255)).ToArray();
             byte[] acclValues = cfg.FanAccelerationValues
                 .Select(value => (byte)Math.Clamp(value, 1, 15)).ToArray();
             byte[] declValues = cfg.FanDecelerationValues
