@@ -2479,49 +2479,7 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
 
             // Line up to first point
             fillFigure.Segments.Add(new LineSegment { Point = drawingPositions[0] });
-
-            // Create smooth curve through all points
-            for (int i = 0; i < drawingPositions.Count - 1; i++)
-            {
-                // Straigh on edges
-                if ((i == 0 && hasStartExtension) || (i == drawingPositions.Count - 2 && hasEndExtension))
-                {
-                    fillFigure.Segments.Add(new LineSegment { Point = drawingPositions[i + 1] });
-                    continue;
-                }
-
-                var p0 = drawingPositions[Math.Max(0, i - 1)];
-                var p1 = drawingPositions[i];
-                var p2 = drawingPositions[i + 1];
-                var p3 = drawingPositions[Math.Min(drawingPositions.Count - 1, i + 2)];
-
-                // Calculate control points for smooth bezier curve
-                double tension = 0.1; // Smoothness factor (0 = sharp corners, 1 = very smooth)
-
-                var cp1 = new Windows.Foundation.Point(
-                    p1.X + (p2.X - p0.X) * tension,
-                    p1.Y + (p2.Y - p0.Y) * tension
-                );
-
-                var cp2 = new Windows.Foundation.Point(
-                    p2.X - (p3.X - p1.X) * tension,
-                    p2.Y - (p3.Y - p1.Y) * tension
-                );
-
-                if (p1.Y == p2.Y)
-                {
-                    fillFigure.Segments.Add(new LineSegment { Point = p2 });
-                }
-                else
-                {
-                    fillFigure.Segments.Add(new BezierSegment
-                    {
-                        Point1 = cp1,
-                        Point2 = cp2,
-                        Point3 = p2
-                    });
-                }
-            }
+            AddMonotoneCurve(fillFigure, drawingPositions);
 
             // Line down to bottom-right
             fillFigure.Segments.Add(new LineSegment
@@ -2562,48 +2520,7 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
             var curvePath = new Microsoft.UI.Xaml.Shapes.Path();
             var curveGeometry = new PathGeometry();
             var curveFigure = new PathFigure { StartPoint = drawingPositions[0] };
-
-            // Create smooth curve through all points
-            for (int i = 0; i < drawingPositions.Count - 1; i++)
-            {
-                // Use a straight line for edge extensions
-                if ((i == 0 && hasStartExtension) || (i == drawingPositions.Count - 2 && hasEndExtension))
-                {
-                    curveFigure.Segments.Add(new LineSegment { Point = drawingPositions[i + 1] });
-                    continue;
-                }
-
-                var p0 = drawingPositions[Math.Max(0, i - 1)];
-                var p1 = drawingPositions[i];
-                var p2 = drawingPositions[i + 1];
-                var p3 = drawingPositions[Math.Min(drawingPositions.Count - 1, i + 2)];
-
-                double tension = 0.1;
-
-                var cp1 = new Windows.Foundation.Point(
-                    p1.X + (p2.X - p0.X) * tension,
-                    p1.Y + (p2.Y - p0.Y) * tension
-                );
-
-                var cp2 = new Windows.Foundation.Point(
-                    p2.X - (p3.X - p1.X) * tension,
-                    p2.Y - (p3.Y - p1.Y) * tension
-                );
-
-                if (p1.Y == p2.Y)
-                {
-                    curveFigure.Segments.Add(new LineSegment { Point = p2 });
-                }
-                else
-                {
-                    curveFigure.Segments.Add(new BezierSegment
-                    {
-                        Point1 = cp1,
-                        Point2 = cp2,
-                        Point3 = p2
-                    });
-                }
-            }
+            AddMonotoneCurve(curveFigure, drawingPositions);
 
             curveGeometry.Figures.Add(curveFigure);
             curvePath.Data = curveGeometry;
@@ -2663,6 +2580,59 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
                 Canvas.SetLeft(rpmLabel, pos.X - 15);
                 Canvas.SetTop(rpmLabel, pos.Y + 15);
                 FanCurveCanvas.Children.Add(rpmLabel);
+            }
+        }
+
+        /// <summary>
+        /// Smooth line through the points that never overshoots them (monotone cubic,
+        /// Fritsch-Carlson). The old Catmull-Rom style curve bulged past a point and came
+        /// back down, drawing RPM dips/humps that are not in the table. With this the
+        /// line only rises where the RPM rises and stays flat where two points are equal.
+        /// </summary>
+        private static void AddMonotoneCurve(PathFigure figure, List<Windows.Foundation.Point> pts)
+        {
+            int n = pts.Count;
+            if (n < 2) return;
+
+            var slope = new double[n - 1];
+            for (int i = 0; i < n - 1; i++)
+            {
+                double dx = pts[i + 1].X - pts[i].X;
+                slope[i] = dx > 0 ? (pts[i + 1].Y - pts[i].Y) / dx : 0;
+            }
+
+            var tangent = new double[n];
+            tangent[0] = slope[0];
+            tangent[n - 1] = slope[n - 2];
+            for (int i = 1; i < n - 1; i++)
+            {
+                if (slope[i - 1] * slope[i] <= 0)
+                {
+                    tangent[i] = 0; // flat neighbour or a peak: no overshoot
+                    continue;
+                }
+                double h0 = pts[i].X - pts[i - 1].X;
+                double h1 = pts[i + 1].X - pts[i].X;
+                double w1 = 2 * h1 + h0, w2 = h1 + 2 * h0;
+                tangent[i] = (w1 + w2) / (w1 / slope[i - 1] + w2 / slope[i]);
+            }
+
+            for (int i = 0; i < n - 1; i++)
+            {
+                var a = pts[i];
+                var b = pts[i + 1];
+                double h = b.X - a.X;
+                if (h <= 0 || a.Y == b.Y)
+                {
+                    figure.Segments.Add(new LineSegment { Point = b });
+                    continue;
+                }
+                figure.Segments.Add(new BezierSegment
+                {
+                    Point1 = new Windows.Foundation.Point(a.X + h / 3, a.Y + tangent[i] * h / 3),
+                    Point2 = new Windows.Foundation.Point(b.X - h / 3, b.Y - tangent[i + 1] * h / 3),
+                    Point3 = b
+                });
             }
         }
 
@@ -2748,129 +2718,14 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
                     }
                 }
 
-                // Constrain temperature: can't pass previous or next point
-                if (pointIndex > 0)
-                {
-                    newTemp = Math.Max(newTemp, points[pointIndex - 1].Temp + 1);
-                }
-                if (pointIndex < points.Count - 1)
-                {
-                    newTemp = Math.Min(newTemp, points[pointIndex + 1].Temp - 1);
-                }
-
-                int oldRpm = draggedPoint.Rpm;
-
-                // DIRECTIONAL CHAIN MOVEMENT LOGIC
-                if (newRpm > oldRpm)
-                {
-                    // Moving UP: only affect this point and points AFTER it at the same level
-                    int chainEnd = pointIndex;
-
-                    // Find how many consecutive points after this one share the same RPM
-                    while (chainEnd < points.Count - 1 && points[chainEnd + 1].Rpm == oldRpm)
-                    {
-                        chainEnd++;
-                    }
-
-                    // Constrain by the first point AFTER the chain
-                    if (chainEnd < points.Count - 1)
-                    {
-                        newRpm = Math.Min(newRpm, points[chainEnd + 1].Rpm);
-                    }
-
-                    // Move this point and all points after it that share the same RPM
-                    for (int i = pointIndex; i <= chainEnd; i++)
-                    {
-                        points[i].Rpm = newRpm;
-                    }
-                }
-                else if (newRpm < oldRpm)
-                {
-                    // Moving DOWN: only affect this point and points BEFORE it at the same level
-                    int chainStart = pointIndex;
-
-                    // Find how many consecutive points before this one share the same RPM
-                    while (chainStart > 0 && points[chainStart - 1].Rpm == oldRpm)
-                    {
-                        chainStart--;
-                    }
-
-                    // Constrain by the first point BEFORE the chain
-                    if (chainStart > 0)
-                    {
-                        newRpm = Math.Max(newRpm, points[chainStart - 1].Rpm);
-                    }
-
-                    // Move this point and all points before it that share the same RPM
-                    for (int i = chainStart; i <= pointIndex; i++)
-                    {
-                        points[i].Rpm = newRpm;
-                    }
-                }
-
-                draggedPoint.Temp = newTemp;
+                ApplyRpmChain(points, pointIndex, newRpm);
+                ApplyTempPush(points, pointIndex, newTemp);
             }
             else
             {
-                // GPU mode: directional push movement on Temperature (X-axis)
                 double tempPercent = (position.X - GRAPH_MARGIN) / graphWidth;
                 int newTemp = (int)Math.Clamp(MIN_TEMP + (MAX_TEMP - MIN_TEMP) * tempPercent, MIN_TEMP, MAX_TEMP);
-                int oldTemp = draggedPoint.Temp;
-
-                if (newTemp > oldTemp)
-                {
-                    // Dragging RIGHT: pushes points AFTER if hitting them
-                    draggedPoint.Temp = newTemp;
-                    for (int i = pointIndex; i < points.Count - 1; i++)
-                    {
-                        if (points[i + 1].Temp <= points[i].Temp)
-                        {
-                            points[i + 1].Temp = points[i].Temp + 1;
-                        }
-                        else
-                        {
-                            break;
-                        }
-                    }
-
-                    // If pushed beyond MAX_TEMP, cap and cascade back
-                    if (points[points.Count - 1].Temp > MAX_TEMP)
-                    {
-                        points[points.Count - 1].Temp = MAX_TEMP;
-                        for (int i = points.Count - 1; i > 0; i--)
-                        {
-                            if (points[i - 1].Temp >= points[i].Temp)
-                                points[i - 1].Temp = points[i].Temp - 1;
-                        }
-                    }
-                }
-                else if (newTemp < oldTemp)
-                {
-                    // Dragging LEFT: pushes points BEFORE if hitting them
-                    draggedPoint.Temp = newTemp;
-                    for (int i = pointIndex; i > 0; i--)
-                    {
-                        if (points[i - 1].Temp >= points[i].Temp)
-                        {
-                            points[i - 1].Temp = points[i].Temp - 1;
-                        }
-                        else
-                        {
-                            break;
-                        }
-                    }
-
-                    // If pushed before MIN_TEMP, cap and cascade forward
-                    if (points[0].Temp < MIN_TEMP)
-                    {
-                        points[0].Temp = MIN_TEMP;
-                        for (int i = 0; i < points.Count - 1; i++)
-                        {
-                            if (points[i + 1].Temp <= points[i].Temp)
-                                points[i + 1].Temp = points[i].Temp + 1;
-                        }
-                    }
-                }
+                ApplyTempPush(points, pointIndex, newTemp);
 
                 if (SettingsManager.GetSeparateFanCurves())
                 {
@@ -2885,6 +2740,32 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
 
             DrawFanCurve();
             e.Handled = true;
+        }
+
+        /// <summary>
+        /// Moves a point's temperature and pushes the neighbours it runs into, keeping
+        /// 1 °C between points: dragging left shoves the earlier points along, dragging
+        /// right the later ones. At the edge of the graph the whole run stops together.
+        /// </summary>
+        private static void ApplyTempPush(List<CurvePoint> points, int pointIndex, int newTemp)
+        {
+            // Room needed for the points that get pushed ahead of this one.
+            int lo = MIN_TEMP + pointIndex;
+            int hi = MAX_TEMP - (points.Count - 1 - pointIndex);
+            newTemp = Math.Clamp(newTemp, lo, Math.Max(lo, hi));
+            int oldTemp = points[pointIndex].Temp;
+            points[pointIndex].Temp = newTemp;
+
+            if (newTemp < oldTemp)
+            {
+                for (int i = pointIndex; i > 0 && points[i - 1].Temp >= points[i].Temp; i--)
+                    points[i - 1].Temp = points[i].Temp - 1;
+            }
+            else if (newTemp > oldTemp)
+            {
+                for (int i = pointIndex; i < points.Count - 1 && points[i + 1].Temp <= points[i].Temp; i++)
+                    points[i + 1].Temp = points[i].Temp + 1;
+            }
         }
 
         /// <summary>
