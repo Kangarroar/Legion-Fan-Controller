@@ -1,13 +1,16 @@
 # Lenovo Legion 5/6 Fan Controller
 
-![Stable Release](https://img.shields.io/github/v/release/Kangarroar/Legion-5-6-Fan-Controller?style=flat-square\&label=Stable)
-![Pre-release](https://img.shields.io/github/v/release/Kangarroar/Legion-5-6-Fan-Controller?include_prereleases\&style=flat-square\&label=Pre-release)
-![License](https://img.shields.io/github/license/Kangarroar/Legion-5-6-Fan-Controller?style=flat-square)
-![Issues](https://img.shields.io/github/issues/Kangarroar/Legion-5-6-Fan-Controller?style=flat-square)
-![Downloads](https://img.shields.io/github/downloads/Kangarroar/Legion-5-6-Fan-Controller/total?style=flat-square)
+![Stable Release](https://img.shields.io/github/v/release/Kangarroar/Legion-Fan-Controller?style=flat-square\&label=Stable)
+![Pre-release](https://img.shields.io/github/v/release/Kangarroar/Legion-Fan-Controller?include_prereleases\&style=flat-square\&label=Pre-release)
+![License](https://img.shields.io/github/license/Kangarroar/Legion-Fan-Controller?style=flat-square)
+![Issues](https://img.shields.io/github/issues/Kangarroar/Legion-Fan-Controller?style=flat-square)
+![Downloads](https://img.shields.io/github/downloads/Kangarroar/Legion-Fan-Controller/total?style=flat-square)
 
 A Windows utility for custom fan control on **Lenovo Legion (Gen 5/6)** laptops.
 Based on and forked from [LegionGen5-6FanControl_WinRing_Smokeless_I-OPortsMethod](https://github.com/Z4ndyz/LegionGen5-6FanControl_WinRing_Smokeless_I-OPortsMethod).
+
+> [!IMPORTANT]
+> **Unofficial app, use at your own risk.** Not affiliated with or endorsed by Lenovo. It writes directly to your laptop's embedded controller, and wrong fan settings can cause overheating or damage.
 
 <img width="986" height="793" alt="image" src="https://github.com/user-attachments/assets/ea1b5436-1a6c-46d9-ad5c-b43c1c08d1b3" />
 
@@ -24,7 +27,7 @@ Based on and forked from [LegionGen5-6FanControl_WinRing_Smokeless_I-OPortsMetho
 
 ## Installation
 
-1. Download the latest release from the [Releases page](https://github.com/Kangarroar/Legion-5-6-Fan-Controller/releases)
+1. Download the latest release from the [Releases page](https://github.com/Kangarroar/Legion-Fan-Controller/releases)
 2. Extract the ZIP file
 3. Right-click `Lenovo Fan Controller.exe` → **Run as administrator**
 4. Follow the setup steps shown for PawnIO
