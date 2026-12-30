@@ -225,7 +225,33 @@ internal static class Analyzer
             int max = timed.Max(s => s.Data[i] | (s.Data[i + 1] << 8));
             sb.AppendLine($"0x{start + i:X4}  {wi,6:F0}  {wl,6:F0}  {max,5}");
         }
-        if (fans.Count == 0) sb.AppendLine("(none found in this window; fans may be reported in another unit, e.g. RPM/100 in a single byte,\n or live elsewhere: try another window, e.g. --start 0xC800 --length 0x800)");
+        if (fans.Count == 0)
+        {
+            int next = start + len;
+            sb.AppendLine("(none found in this window; fans may be reported as a level, see below, or live elsewhere" +
+                          (next + 0x800 <= 0x10000 ? $": try --start {next:X4} --length 800)" : ")"));
+        }
+
+        // ---- Fan level bytes -----------------------------------------------------
+        // Simpler ECs (an IdeaPad Slim 3) report a fan step 0-3 instead of an RPM: it jumps
+        // up when load starts and stays up through cooldown while the fan spins down.
+        sb.AppendLine("\n--- Fan level candidates (small steps that go up under load and stay up in cooldown) ---");
+        sb.AppendLine("addr    idle   load   cool   max");
+        int levels = 0;
+        for (int i = 0; i < len && idle.Count > 0 && load.Count > 0 && cool.Count > 0; i++)
+        {
+            var v = timed.Select(s => (int)s.Data[i]).ToList();
+            int distinct = v.Distinct().Count();
+            if (distinct < 2 || distinct > 8 || v.Max() > 10) continue;
+            int drops = 0;
+            for (int k = 1; k < v.Count; k++) if (v[k] < v[k - 1]) drops++;
+            if (drops == 0) continue; // only climbs: an event counter
+            double mi = Mean(idle, i), ml = Mean(load, i), mc = Mean(cool, i);
+            if (ml - mi < 0.5 || mc - mi < 0.3) continue;
+            sb.AppendLine($"0x{start + i:X4}  {mi,5:F1}  {ml,5:F1}  {mc,5:F1}  {v.Max(),4}");
+            levels++;
+        }
+        if (levels == 0) sb.AppendLine("(none)");
 
         // ---- Mode-dependent tables ----------------------------------------------
         var modes = good.Where(s => s.Phase.StartsWith("mode_")).GroupBy(s => s.Phase).ToDictionary(g => g.Key, g => g.ToList());
@@ -281,6 +307,8 @@ internal static class Analyzer
 
         // ---- Known Gen5/6 map ----------------------------------------------------
         sb.AppendLine("\n--- Values at the known Gen5/Gen6 addresses ---");
+        if (!KnownGen56.Any(k => k.Addr >= start && k.Addr + k.Len <= start + len))
+            sb.AppendLine("(outside this window)");
         foreach (var (name, addr, n) in KnownGen56)
         {
             int off = addr - start;

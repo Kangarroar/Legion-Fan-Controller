@@ -53,8 +53,8 @@ LegionProbe.exe analyze LegionProbe_<model>_<date>.zip
 ```
 
 This writes `<zip>.report.txt` next to the zip, no administrator rights or Legion needed. It lists candidates for
-CPU/GPU temperature and fan RPM, the fan tables (bytes that change with the power mode), whether WMI fan curves
-are supported, and whether the model matches the Gen 5/6 layout. They're candidates: confirm them against the
-user's HWiNFO screenshot before adding a map.
+CPU/GPU temperature, fan RPM and fan level, the fan tables (bytes that change with the power mode), whether WMI fan
+curves are supported, and whether the model matches the Gen 5/6 layout. They're candidates: confirm them against
+the user's HWiNFO screenshot before adding a map.
 
 Build the exe with `dotnet publish LegionProbe -c Release`.
