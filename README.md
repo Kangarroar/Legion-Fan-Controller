@@ -41,7 +41,7 @@ You may check the [Wiki](https://github.com/Kangarroar/Legion-Fan-Controller/wik
 * Separate GPU fan speed (optional, see Settings)
 * Live CPU/GPU temperature and fan RPM
 * **Curve watchdog:** if sleep, hibernate, Fn+Q, Vantage or the firmware resets the fan table, your curve gets applied again
-* **Max fans:** the ⚡ button runs both fans at full speed until you turn it off, your curve comes back after
+* **Turbo:** runs both fans at full speed until you turn it off, your curve comes back after
 * Gives fan control back to Lenovo when you exit, so other tools (LegionFanControl, Vantage) keep working
 * Minimize to tray, start with Windows
 * Log file for bug reports

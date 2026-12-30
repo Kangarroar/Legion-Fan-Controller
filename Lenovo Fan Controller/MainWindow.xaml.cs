@@ -449,7 +449,7 @@ namespace Lenovo_Fan_Controller
                 int cpuT = ECUtils.ReadCpuTemp(), gpuT = ECUtils.ReadGpuTemp();
                 int f1 = ECUtils.ReadFan1Rpm(), f2 = ECUtils.ReadFan2Rpm();
                 string mode = currentProfile switch { "quiet" => "Quiet", "performance" => "Performance", _ => "Balanced" };
-                TrayIcon.ToolTipText = $"Legion Fan Controller - {mode}{(_maxFansOn ? " (max fans)" : "")}\n" +
+                TrayIcon.ToolTipText = $"Legion Fan Controller - {mode}{(_maxFansOn ? " (Turbo)" : "")}\n" +
                                        $"CPU {cpuT}°C  GPU {gpuT}°C\nFans {f1} / {f2} RPM";
             }
             catch { }
@@ -1292,7 +1292,7 @@ namespace Lenovo_Fan_Controller
                     if (!ApplyActiveCurve())
                     {
                         _maxFansOn = false;
-                        ShowErrorDialog("Max fans", $"Could not apply max fan speed. See the log:\n{Logger.LogPath}");
+                        ShowErrorDialog("Turbo", $"Could not apply max fan speed. See the log:\n{Logger.LogPath}");
                     }
                 }
             }
@@ -2343,7 +2343,7 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
             {
                 var paused = new TextBlock
                 {
-                    Text = "Paused: max fans",
+                    Text = "Paused: Turbo",
                     FontSize = 12,
                     Foreground = ThemeBrush("secondary")
                 };
