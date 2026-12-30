@@ -1,0 +1,27 @@
+name: Build
+
+on:
+  push:
+    branches: [ main, dev ]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Build Legion Fan Controller (x64)
+        run: dotnet build "Lenovo Fan Controller/Lenovo Fan Controller.csproj" -c Release -p:Platform=x64
+
+      - name: Publish LegionProbe
+        run: dotnet publish LegionProbe/LegionProbe.csproj -c Release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LegionProbe
+          path: LegionProbe/bin/Release/net8.0-windows/win-x64/publish/LegionProbe.exe
