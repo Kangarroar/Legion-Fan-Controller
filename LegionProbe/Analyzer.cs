@@ -154,6 +154,10 @@ internal static class Analyzer
         {
             var w = timed.Select(s => s.Data[i] | (s.Data[i + 1] << 8)).ToList();
             if (w.Any(v => v > 8000)) continue;
+            // A real tach reading moves in the low byte too. If only the high byte changes,
+            // this is a single status/temperature byte next to another one, not an RPM word
+            // (seen on an IdeaPad: a 21-26 °C byte read as "5376-6656 RPM").
+            if (load.Select(s => s.Data[i]).Distinct().Count() < 4) continue;
             double wi = idle.Count > 0 ? idle.Average(s => s.Data[i] | (s.Data[i + 1] << 8)) : 0;
             double wl = load.Count > 0 ? load.Average(s => s.Data[i] | (s.Data[i + 1] << 8)) : 0;
             if (wl - wi >= 300 && wl >= 1000) fans.Add((i, wl - wi));
@@ -165,7 +169,7 @@ internal static class Analyzer
             int max = timed.Max(s => s.Data[i] | (s.Data[i + 1] << 8));
             sb.AppendLine($"0x{start + i:X4}  {wi,6:F0}  {wl,6:F0}  {max,5}");
         }
-        if (fans.Count == 0) sb.AppendLine("(none found; fans may be reported in another unit, e.g. RPM/100 in a single byte)");
+        if (fans.Count == 0) sb.AppendLine("(none found in this window; fans may be reported in another unit, e.g. RPM/100 in a single byte,\n or live elsewhere: try another window, e.g. --start 0xC800 --length 0x800)");
 
         // ---- Mode-dependent tables ----------------------------------------------
         var modes = good.Where(s => s.Phase.StartsWith("mode_")).GroupBy(s => s.Phase).ToDictionary(g => g.Key, g => g.ToList());
