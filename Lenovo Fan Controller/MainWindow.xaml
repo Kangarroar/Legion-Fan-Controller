@@ -24,10 +24,10 @@
             </Grid>
         </Border>
 
-        <!-- Settings slide over the main content from the left; clicking the dimmed
-             strip on the right (or Esc) closes it without saving. -->
+        <!-- Settings slide over the main content from the right; clicking the dimmed
+             strip on the left (or Esc) closes it without saving. -->
         <SplitView x:Name="SettingsSplitView" Grid.Row="1"
-                   DisplayMode="Overlay" PanePlacement="Left"
+                   DisplayMode="Overlay" PanePlacement="Right"
                    IsPaneOpen="False" OpenPaneLength="640"
                    PaneBackground="{ThemeResource SolidBackgroundFillColorBaseBrush}"
                    LightDismissOverlayMode="On"
@@ -121,16 +121,6 @@
                             <ToolTip Content="Select your Lenovo Legion Generation."/>
                         </ToolTipService.ToolTip>
                     </ComboBox>
-                    <ToggleButton x:Name="MaxFansBtn"
-                                  Click="MaxFansBtn_Click"
-                                  Width="36" Height="36"
-                                  CornerRadius="6"
-                                  Padding="0">
-                        <FontIcon Glyph="&#xE945;" FontSize="14"/>
-                        <ToolTipService.ToolTip>
-                            <ToolTip Content="Max fans: run both fans at full speed until toggled off. Your curve comes back when you turn it off."/>
-                        </ToolTipService.ToolTip>
-                    </ToggleButton>
                     <Button x:Name="SettingsButtonNew" 
                             Click="SettingsButton_Click"
                             Width="36" Height="36"
@@ -195,7 +185,7 @@
                 </Grid>
 
                 <!-- Fan Curve Graph Section -->
-                <Border Grid.Row="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" 
+                <Border x:Name="CurveCard" Grid.Row="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" 
                         CornerRadius="8" Padding="20" Margin="20,0,20,0">
                     <Grid>
                         <Grid.RowDefinitions>
@@ -239,7 +229,7 @@
                                    TextWrapping="Wrap"/>
                         
                         <!-- Fan Curve Canvas -->
-                        <Border Grid.Row="2" 
+                        <Border x:Name="CurveCanvasBorder" Grid.Row="2" 
                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" 
                                 BorderThickness="1" 
                                 CornerRadius="4"
@@ -258,10 +248,18 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
+                    <ToggleButton x:Name="MaxFansBtn"
+                                  Click="MaxFansBtn_Click"
+                                  CornerRadius="4"
+                                  Padding="16,10">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE945;" FontSize="14"/>
+                            <TextBlock Text="Max fans"/>
+                        </StackPanel>
+                    </ToggleButton>
                     <Button x:Name="AdvancedSettingsBtn" 
-                            Grid.Column="0"
                             Content="Advanced Settings" 
-                            HorizontalAlignment="Left"
                             CornerRadius="4"
                             Padding="20,10">
                         <Button.Flyout>
@@ -309,6 +307,7 @@
                             </Flyout>
                         </Button.Flyout>
                     </Button>
+                    </StackPanel>
 
                     <Button x:Name="LoadProfileBtn"
                         Grid.Column="1"

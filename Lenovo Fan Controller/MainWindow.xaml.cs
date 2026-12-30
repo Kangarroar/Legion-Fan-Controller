@@ -124,6 +124,14 @@ namespace Lenovo_Fan_Controller
             ShowHideWindowCommand = new RelayCommand(ShowHideWindow);
 
             this.InitializeComponent();
+            // The graph is drawn in code, so it has to be redrawn when Windows switches
+            // light/dark while the app sits in the tray (ThemeResource only covers XAML).
+            if (this.Content is FrameworkElement themeRoot)
+                themeRoot.ActualThemeChanged += (s, e) =>
+                {
+                    UpdateCaptionButtonColors();
+                    DrawFanCurve();
+                };
             this.Activated += MainWindow_Activated;
             this.Closed += MainWindow_Closed;
 
@@ -251,6 +259,7 @@ namespace Lenovo_Fan_Controller
 
             this.ExtendsContentIntoTitleBar = true;
             this.SetTitleBar(AppTitleBar);
+            UpdateCaptionButtonColors();
 
             if (_appWindow.Presenter is OverlappedPresenter overlapped)
             {
@@ -583,24 +592,26 @@ namespace Lenovo_Fan_Controller
             Margin = new Thickness(0, 16, 0, 4)
         };
 
-        /// <summary>A checkbox with a one-line hint under it (instead of a long tooltip).</summary>
-        private StackPanel SettingsOption(CheckBox box, string? hint)
+        /// <summary>
+        /// A checkbox; when it has a hint, a small (i) after the label and the hint on hover.
+        /// </summary>
+        private CheckBox SettingsOption(CheckBox box, string? hint)
         {
-            box.Margin = new Thickness(0);
-            var panel = new StackPanel { Margin = new Thickness(0, 2, 0, 6), Visibility = box.Visibility };
-            panel.Children.Add(box);
-            if (!string.IsNullOrEmpty(hint))
+            box.Margin = new Thickness(0, 2, 0, 2);
+            if (string.IsNullOrEmpty(hint)) return box;
+
+            var label = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            label.Children.Add(new TextBlock { Text = box.Content as string ?? "", VerticalAlignment = VerticalAlignment.Center });
+            label.Children.Add(new FontIcon
             {
-                panel.Children.Add(new TextBlock
-                {
-                    Text = hint,
-                    FontSize = 12,
-                    TextWrapping = TextWrapping.Wrap,
-                    Foreground = Application.Current.Resources["TextFillColorSecondaryBrush"] as Brush,
-                    Margin = new Thickness(28, -4, 0, 0)
-                });
-            }
-            return panel;
+                Glyph = "\uE946",
+                FontSize = 12,
+                Opacity = 0.6,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            box.Content = label;
+            ToolTipService.SetToolTip(box, hint);
+            return box;
         }
 
         private void BuildSettingsPane()
@@ -660,25 +671,19 @@ namespace Lenovo_Fan_Controller
             host.Children.Add(SettingsOption(allowResizingCheckBox, null));
 
             host.Children.Add(SettingsHeader("Fan curve"));
-            host.Children.Add(SettingsOption(lockPointsCheckBox, "Stops dragging, adding and removing points."));
-            host.Children.Add(SettingsOption(enableSafeguardsCheckBox, "Last point and anything over 80 °C stay at 2000 RPM or more."));
-            host.Children.Add(SettingsOption(separateFansCheckBox, "GPU curve sets its own RPM. Both fans still change step together."));
+            host.Children.Add(SettingsOption(lockPointsCheckBox, "No dragging, adding or removing points."));
+            host.Children.Add(SettingsOption(enableSafeguardsCheckBox, "Last point and points over 80 °C: 2000 RPM minimum."));
+            host.Children.Add(SettingsOption(separateFansCheckBox, "GPU curve sets its own RPM."));
+            ToolTipService.SetToolTip(hysteresisBox, "Fans slow down this many °C below each step. Default 3.");
             host.Children.Add(hysteresisBox);
-            host.Children.Add(new TextBlock
-            {
-                Text = "Fans slow down this many degrees below each step. Default 3.",
-                FontSize = 12,
-                Foreground = Application.Current.Resources["TextFillColorSecondaryBrush"] as Brush,
-                Margin = new Thickness(0, 4, 0, 0)
-            });
 
             host.Children.Add(SettingsHeader("Firmware"));
-            host.Children.Add(SettingsOption(curveWatchdogCheckBox, "Re-applies it after sleep, Fn+Q or another app resets the fans."));
-            host.Children.Add(SettingsOption(handBackCheckBox, "Restores the stock curve so other tools keep working."));
+            host.Children.Add(SettingsOption(curveWatchdogCheckBox, "Re-applies it after sleep, Fn+Q or other apps."));
+            host.Children.Add(SettingsOption(handBackCheckBox, "Restores the stock curve for other tools."));
 
             host.Children.Add(SettingsHeader("Advanced"));
-            host.Children.Add(SettingsOption(unlockMaxRpmCheckBox, $"Raises the limit from {SettingsManager.NormalMaxRpm} to {SettingsManager.UnlockedMaxRpm} RPM."));
-            host.Children.Add(SettingsOption(allowUnknownEcCheckBox, $"EC {chipText} isn't a known Gen 5/6 chip. Only if you know the addresses match."));
+            host.Children.Add(SettingsOption(unlockMaxRpmCheckBox, $"{SettingsManager.NormalMaxRpm} → {SettingsManager.UnlockedMaxRpm} RPM."));
+            host.Children.Add(SettingsOption(allowUnknownEcCheckBox, $"EC {chipText} isn't a known Gen 5/6 chip."));
             host.Children.Add(openLogsButton);
 
             _applySettings = () =>
@@ -1309,6 +1314,7 @@ namespace Lenovo_Fan_Controller
             }
 
             if (MaxFansBtn != null) MaxFansBtn.IsChecked = _maxFansOn;
+            DrawFanCurve(); // greyed out while max fans overrides it
         }
 
         private void UpdateEcWriteGuard()
@@ -2265,6 +2271,40 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
             }
         }
 
+        /// <summary>
+        /// Brushes for the code-drawn graph, read from XAML elements that use ThemeResource.
+        /// Application.Current.Resources keeps returning the theme the app started with,
+        /// so after a light/dark switch the axes and labels came out in the old colours.
+        /// </summary>
+        private Brush ThemeBrush(string role) => role switch
+        {
+            "text" => AppTitle.Foreground,
+            "secondary" => CurveInfoText.Foreground,
+            "grid" => CurveCanvasBorder.BorderBrush,
+            "card" => CurveCard.Background,
+            _ => AppTitle.Foreground
+        } ?? new SolidColorBrush(Microsoft.UI.Colors.Gray);
+
+        /// <summary>
+        /// Minimize / maximize / close follow the theme the app started with unless told
+        /// otherwise, so after a switch they were white on white (or black on black, #23).
+        /// </summary>
+        private void UpdateCaptionButtonColors()
+        {
+            if (_appWindow == null || this.Content is not FrameworkElement root) return;
+            bool light = root.ActualTheme == ElementTheme.Light;
+            var tb = _appWindow.TitleBar;
+            var fg = light ? Colors.Black : Colors.White;
+            tb.ButtonBackgroundColor = Colors.Transparent;
+            tb.ButtonInactiveBackgroundColor = Colors.Transparent;
+            tb.ButtonForegroundColor = fg;
+            tb.ButtonHoverForegroundColor = fg;
+            tb.ButtonPressedForegroundColor = fg;
+            tb.ButtonInactiveForegroundColor = Windows.UI.Color.FromArgb(255, 0x80, 0x80, 0x80);
+            tb.ButtonHoverBackgroundColor = light ? Windows.UI.Color.FromArgb(0x18, 0, 0, 0) : Windows.UI.Color.FromArgb(0x18, 255, 255, 255);
+            tb.ButtonPressedBackgroundColor = light ? Windows.UI.Color.FromArgb(0x30, 0, 0, 0) : Windows.UI.Color.FromArgb(0x30, 255, 255, 255);
+        }
+
         private void DrawFanCurve()
         {
             if (DispatcherQueue.HasThreadAccess == false)
@@ -2293,15 +2333,30 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
                 Application.Current.Resources["SystemAccentColor"] as Windows.UI.Color? ?? Colors.DodgerBlue :
                 Colors.LimeGreen;
 
+            // Max fans overrides the curve: draw it grey so it reads as paused.
+            if (_maxFansOn)
+                curveColor = Windows.UI.Color.FromArgb(255, 0x8A, 0x8A, 0x8A);
+
             DrawCurve(points, graphWidth, graphHeight, curveColor, currentEditingCurve);
+
+            if (_maxFansOn)
+            {
+                var paused = new TextBlock
+                {
+                    Text = "Paused: max fans",
+                    FontSize = 12,
+                    Foreground = ThemeBrush("secondary")
+                };
+                Canvas.SetLeft(paused, GRAPH_MARGIN + 12);
+                Canvas.SetTop(paused, GRAPH_MARGIN);
+                FanCurveCanvas.Children.Add(paused);
+            }
         }
 
         private void DrawGrid(double graphWidth, double graphHeight)
         {
             // Use theme-aware grid color
-            var gridBrush = Application.Current.Resources["CardStrokeColorDefaultBrush"] as Brush ??
-                            Application.Current.Resources["DividerStrokeColorDefaultBrush"] as Brush ??
-                            new SolidColorBrush(Microsoft.UI.Colors.Gray);
+            var gridBrush = ThemeBrush("grid");
 
             // Vertical grid lines (temperature)
             for (int temp = MIN_TEMP; temp <= MAX_TEMP; temp += 10)
@@ -2341,10 +2396,8 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
         private void DrawAxes(double graphWidth, double graphHeight)
         {
             // Use theme-aware colors
-            var axisBrush = Application.Current.Resources["TextFillColorPrimaryBrush"] as Brush ??
-                            new SolidColorBrush(Microsoft.UI.Colors.Gray);
-            var textBrush = Application.Current.Resources["TextFillColorSecondaryBrush"] as Brush ??
-                            new SolidColorBrush(Microsoft.UI.Colors.Gray);
+            var axisBrush = ThemeBrush("text");
+            var textBrush = ThemeBrush("secondary");
 
             // X-axis
             var xAxis = new Line
@@ -2519,11 +2572,8 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
             FanCurveCanvas.Children.Add(curvePath);
 
             // Draw points on top
-            var pointStrokeBrush = Application.Current.Resources["CardBackgroundFillColorDefaultBrush"] as Brush ??
-                                   Application.Current.Resources["ApplicationPageBackgroundThemeBrush"] as Brush ??
-                                   new SolidColorBrush(Microsoft.UI.Colors.Gray);
-            var labelForeground = Application.Current.Resources["TextFillColorPrimaryBrush"] as Brush ??
-                                  new SolidColorBrush(Microsoft.UI.Colors.Gray);
+            var pointStrokeBrush = ThemeBrush("card");
+            var labelForeground = ThemeBrush("text");
 
             for (int i = 0; i < points.Count; i++)
             {
