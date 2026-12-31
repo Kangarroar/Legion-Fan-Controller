@@ -2,6 +2,7 @@
 using System;
 using System.Diagnostics;
 using System.Management;
+using System.Threading;
 using System.Threading.Tasks;
 
 public static class PowerModeHelper
@@ -203,7 +204,10 @@ public static class FanFullSpeed
         return null;
     }
 
-    /// <summary>Sets full speed and reads it back. True only if the firmware confirms the new state.</summary>
+    /// <summary>
+    /// Sets full speed and reads it back. True only if the firmware confirms the new state,
+    /// which can take a moment, so the read-back is retried for about a second.
+    /// </summary>
     public static bool Set(bool on)
     {
         try
@@ -215,7 +219,15 @@ public static class FanFullSpeed
                 var inParams = instance.GetMethodParameters("Fan_Set_FullSpeed");
                 inParams["Status"] = on ? 1 : 0;
                 instance.InvokeMethod("Fan_Set_FullSpeed", inParams, null);
-                return Get() == on;
+                for (int attempt = 0; attempt < 5; attempt++)
+                {
+                    if (attempt > 0) Thread.Sleep(250);
+                    bool? now = Get();
+                    if (now == on) return true;
+                    if (now == null) return false; // Get() set LastError
+                }
+                LastError = $"the firmware still reports full speed {(on ? "off" : "on")} after the call";
+                return false;
             }
             LastError = "LENOVO_FAN_METHOD not available";
         }

@@ -1356,6 +1356,8 @@ namespace Lenovo_Fan_Controller
                 {
                     _measureMaxRpmError = "This model has no firmware full-speed switch, so it can't be measured safely. Limits stay as they are.";
                     Logger.Warn($"Measure max RPM: full speed unavailable ({FanFullSpeed.LastError})");
+                    // It may still have switched on late; don't leave the fans flat out.
+                    await Task.Run(() => { if (FanFullSpeed.Get() == true) FanFullSpeed.Set(false); });
                     return null;
                 }
                 Logger.Info("Measure max RPM: firmware full speed on");
@@ -1459,6 +1461,9 @@ namespace Lenovo_Fan_Controller
                 }
                 else
                 {
+                    // The firmware may have switched on after Set(true) gave up waiting for it.
+                    if (FanFullSpeed.Get() == true && !FanFullSpeed.Set(false))
+                        Logger.Warn($"Max fans: firmware full speed did not report off ({FanFullSpeed.LastError})");
                     ApplyActiveCurve(); // back to the user's curve
                 }
                 Logger.Info("Max fans OFF");
