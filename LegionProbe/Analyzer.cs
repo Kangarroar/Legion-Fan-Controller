@@ -114,7 +114,10 @@ internal static class Analyzer
             bool Bool(string name) => wf.TryGetProperty(name, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.True;
 
             int smartFan = Int("smart_fan_version"), zone = Int("legion_zone_version");
-            bool custom = Bool("custom_mode_supported");
+            // Probes up to 3.2.0-beta.2 dropped custom_mode_supported; the raw bits are there.
+            bool custom = Bool("custom_mode_supported") ||
+                          wf.TryGetProperty("thermal_modes_raw", out var tm) && tm.ValueKind == System.Text.Json.JsonValueKind.Number &&
+                          (tm.GetInt64() & (1 << 16)) != 0;
             int tables = 0, tenPoint = 0;
             if (wf.TryGetProperty("fan_tables", out var ft) && ft.ValueKind == System.Text.Json.JsonValueKind.Array)
             {
@@ -139,6 +142,8 @@ internal static class Analyzer
             }
             sb.AppendLine(custom && versionOk && tenPoint >= 2
                 ? "=> Custom fan curves through WMI look available on this model (levels 0-10 at the firmware's 10 temperatures)."
+                : custom && versionOk
+                ? "=> Custom mode is supported, but the firmware lists no 10-point fan tables, so a WMI fan curve can't be confirmed. EC fan tables (Gen 5/6 style) are the known route."
                 : "=> No WMI fan-curve support detected; EC fan tables (Gen 5/6 style) are the only route.");
         }
         catch (Exception ex)

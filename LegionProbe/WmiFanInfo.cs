@@ -31,8 +31,9 @@ internal static class WmiFanInfo
         {
             var thermal = Call("LENOVO_OTHER_METHOD", "GetSupportThermalMode", "mode");
             d["thermal_modes_raw"] = thermal;
-            if (thermal is int modes)
-                d["custom_mode_supported"] = (modes & (1 << 16)) != 0;
+            // WMI hands this back unsigned, which Plain() turns into a long.
+            if (thermal is int or long)
+                d["custom_mode_supported"] = (Convert.ToInt64(thermal) & (1 << 16)) != 0;
             d["legion_zone_version"] = Call("LENOVO_OTHER_METHOD", "Get_Support_LegionZone_Version", "Version");
         }
 
