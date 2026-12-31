@@ -15,7 +15,7 @@ namespace LegionProbe;
 /// </summary>
 internal static class Analyzer
 {
-    private sealed record Sample(double T, string Phase, string Mode, double? NvTemp, double? AcpiTemp, int Errors, byte[] Data);
+    private sealed record Sample(double T, string Phase, string Mode, double? NvTemp, double? AcpiTemp, int Errors, byte[] Data, double? NvPower = null);
 
     private static readonly (string Name, int Addr, int Len)[] KnownGen56 =
     {
@@ -86,7 +86,8 @@ internal static class Analyzer
             list.Add(new Sample(
                 D(p[0]) ?? 0, p[1], p[2], D(p[3]), D(p[5]),
                 int.TryParse(p[6], out var e) ? e : 0,
-                Convert.FromHexString(p[8])));
+                Convert.FromHexString(p[8]),
+                p.Length > 9 ? D(p[9]) : null));
         }
         return (start, list);
 
@@ -261,8 +262,18 @@ internal static class Analyzer
         if (levels == 0) sb.AppendLine("(none)");
 
         // ---- Mode-dependent tables ----------------------------------------------
-        var modes = good.Where(s => s.Phase.StartsWith("mode_")).GroupBy(s => s.Phase).ToDictionary(g => g.Key, g => g.ToList());
+        // power_mode is what WMI reported at each sample. When it changes during the mode
+        // step it's real and beats the step label: cycling Fn+Q by hand can land on the
+        // wrong mode. Without GameZone WMI it never changes, so the labels are kept.
+        var modeSamples = good.Where(s => s.Phase.StartsWith("mode_")).ToList();
+        static bool RealMode(string m) => m is "Quiet" or "Balanced" or "Performance";
+        bool byReportedMode = modeSamples.Select(s => s.Mode).Where(RealMode).Distinct().Count() >= 2;
+        string ModeKey(Sample s) => byReportedMode && RealMode(s.Mode) ? "mode_" + s.Mode.ToLowerInvariant() : s.Phase;
+        var modes = modeSamples.GroupBy(ModeKey).ToDictionary(g => g.Key, g => g.ToList());
         sb.AppendLine("\n--- Mode-dependent runs (constant within a mode, different between modes) ---");
+        int mislabeled = modeSamples.Count(s => ModeKey(s) != s.Phase);
+        if (mislabeled > 0)
+            sb.AppendLine($"(grouped by the power mode Windows reported: {mislabeled} samples were taken in a different mode than their step said)");
         if (modes.Count < 2)
         {
             sb.AppendLine("(fewer than two power modes captured)");
@@ -325,10 +336,52 @@ internal static class Analyzer
             sb.AppendLine($"{name,-24} 0x{addr:X4}  idle [{Vals(idle)}]  load [{Vals(load)}]");
         }
 
+        AppendFanTargetCheck(sb, start, len, good);
+
         sb.AppendLine("\nNotes: candidates are heuristics. Confirm temperatures against HWiNFO, and fan words against the");
         sb.AppendLine("sound of the fans / Vantage readout. A new model is supported once CPU/GPU temp, both fan RPMs,");
         sb.AppendLine("and the RPM / ramp-up / ramp-down tables are located.");
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// On the Gen5/6 map, C534 is the current curve point (1-based), C551 the fan RPM
+    /// table (x100), C5E4 the fan target the EC is driving (x100) and C5E0 the tach.
+    /// A target well above the curve's RPM means something besides the curve (on the
+    /// 16ACH6H probe from #21: the dGPU under load) is raising the fans.
+    /// </summary>
+    private static void AppendFanTargetCheck(StringBuilder sb, int start, int len, List<Sample> good)
+    {
+        int pt = 0xC534 - start, table = 0xC551 - start, target = 0xC5E4 - start, tach = 0xC5E0 - start;
+        if (pt < 0 || table + 8 >= len || target >= len || tach + 1 >= len) return;
+
+        sb.AppendLine("\n--- Fan target vs curve (Gen5/Gen6 map) ---");
+        sb.AppendLine("phase              point  curve  target   tach  gpu W   (RPM, medians)");
+        var flagged = new List<string>();
+        foreach (var g in good.GroupBy(s => s.Phase))
+        {
+            var rows = g.Where(s => s.Data[pt] is >= 1 and <= 9).ToList();
+            if (rows.Count == 0) continue;
+            double point = Median(rows.Select(s => (double)s.Data[pt]));
+            double curve = Median(rows.Select(s => s.Data[table + s.Data[pt] - 1] * 100.0));
+            double tgt = Median(rows.Select(s => s.Data[target] * 100.0));
+            double rpm = Median(rows.Select(s => (double)(s.Data[tach] | s.Data[tach + 1] << 8)));
+            var watts = rows.Where(s => s.NvPower.HasValue).Select(s => s.NvPower!.Value).ToList();
+            string w = watts.Count > 0 ? $"{Median(watts),5:F0}" : "    -";
+            bool above = tgt - curve >= 300;
+            if (above) flagged.Add(g.Key);
+            sb.AppendLine($"{g.Key,-18} {point,5:F0}  {curve,5:F0}  {tgt,6:F0}  {rpm,5:F0}  {w}{(above ? "   <- target above the curve" : "")}");
+        }
+        if (flagged.Count > 0)
+            sb.AppendLine($"Something besides the fan curve raised the fan target in: {string.Join(", ", flagged)}. " +
+                          "Writing the fan table can't lower that.");
+    }
+
+    private static double Median(IEnumerable<double> values)
+    {
+        var v = values.OrderBy(x => x).ToList();
+        if (v.Count == 0) return double.NaN;
+        return v.Count % 2 == 1 ? v[v.Count / 2] : (v[v.Count / 2 - 1] + v[v.Count / 2]) / 2;
     }
 
     private static string KnownLabel(int addr, int len)

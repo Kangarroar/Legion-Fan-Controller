@@ -32,7 +32,7 @@ internal sealed class Collector
         _o = o;
         _dir = dir;
         _csv = new StreamWriter(Path.Combine(dir, "samples.csv"), false, new UTF8Encoding(false)) { AutoFlush = true };
-        _csv.WriteLine("t_sec,phase,power_mode,nv_gpu_temp,nv_gpu_fan_pct,acpi_temp,io_errors,start,hex");
+        _csv.WriteLine("t_sec,phase,power_mode,nv_gpu_temp,nv_gpu_fan_pct,acpi_temp,io_errors,start,hex,nv_gpu_power_w,nv_gpu_pstate");
     }
 
     public static int Run(ProbeOptions o)
@@ -204,7 +204,7 @@ internal sealed class Collector
     private void TakeSample(string phase, bool quiet)
     {
         double t = _clock.Elapsed.TotalSeconds;
-        var (nvTemp, nvFan) = Reference.NvidiaSmi();
+        var (nvTemp, nvFan, nvPower, nvPState) = Reference.NvidiaSmi();
         double? acpi = Reference.AcpiTemp();
         string mode = PowerModeHelper.GetCurrentPowerMode().ToString();
 
@@ -219,7 +219,7 @@ internal sealed class Collector
         _csv.WriteLine(string.Join(",",
             t.ToString("F1", CultureInfo.InvariantCulture), phase, mode,
             Fmt(nvTemp), Fmt(nvFan), Fmt(acpi), errors,
-            $"0x{_o.Start:X4}", hex));
+            $"0x{_o.Start:X4}", hex, Fmt(nvPower), nvPState ?? ""));
         _sampleCount++;
 
         if (!quiet)
@@ -328,12 +328,13 @@ internal static class Reference
     private static bool _nvidiaMissing;
     private static bool _acpiMissing;
 
-    public static (double? Temp, double? FanPct) NvidiaSmi()
+    /// <summary>GPU temperature, fan %, power draw (W) and P-state; fields the GPU doesn't report come back null.</summary>
+    public static (double? Temp, double? FanPct, double? PowerW, string? PState) NvidiaSmi()
     {
-        if (_nvidiaMissing) return (null, null);
+        if (_nvidiaMissing) return (null, null, null, null);
         try
         {
-            var psi = new ProcessStartInfo("nvidia-smi", "--query-gpu=temperature.gpu,fan.speed --format=csv,noheader,nounits")
+            var psi = new ProcessStartInfo("nvidia-smi", "--query-gpu=temperature.gpu,fan.speed,power.draw,pstate --format=csv,noheader,nounits")
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -346,13 +347,15 @@ internal static class Reference
             var parts = line.Split(',');
             double? temp = parts.Length > 0 && double.TryParse(parts[0].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var t) ? t : null;
             double? fan = parts.Length > 1 && double.TryParse(parts[1].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var f) ? f : null;
+            double? power = parts.Length > 2 && double.TryParse(parts[2].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var w) ? w : null;
+            string? pstate = parts.Length > 3 && parts[3].Trim().StartsWith("P") ? parts[3].Trim() : null;
             if (temp == null) _nvidiaMissing = true;
-            return (temp, fan);
+            return (temp, fan, power, pstate);
         }
         catch
         {
             _nvidiaMissing = true;
-            return (null, null);
+            return (null, null, null, null);
         }
     }
 
