@@ -325,16 +325,56 @@ internal static class CpuLoad
 /// <summary>Independent temperature readings to correlate EC bytes against.</summary>
 internal static class Reference
 {
-    private static bool _nvidiaMissing;
+    private static bool _nvidiaMissing;   // nvidia-smi isn't installed, or never gives a temperature
+    private static int _nvidiaFailStreak;
+    private static bool _nvidiaBasicOnly;  // this driver rejects the power.draw / pstate query
+    private static int _extendedMisses;
     private static bool _acpiMissing;
 
-    /// <summary>GPU temperature, fan %, power draw (W) and P-state; fields the GPU doesn't report come back null.</summary>
+    private const string FullFields = "temperature.gpu,fan.speed,power.draw,pstate";
+    private const string BasicFields = "temperature.gpu,fan.speed";
+
+    /// <summary>
+    /// GPU temperature, fan %, power draw (W) and P-state. Values the GPU doesn't report
+    /// ([N/A]) come back null. If a driver rejects the whole query, this drops to the
+    /// temperature-only query, so the GPU temperature is never lost over the extra fields.
+    /// </summary>
     public static (double? Temp, double? FanPct, double? PowerW, string? PState) NvidiaSmi()
     {
         if (_nvidiaMissing) return (null, null, null, null);
+
+        if (!_nvidiaBasicOnly)
+        {
+            var full = QueryNvidia(FullFields);
+            if (_nvidiaMissing) return (null, null, null, null);
+            if (Num(full, 0) is { } temp)
+            {
+                _nvidiaFailStreak = 0;
+                _extendedMisses = 0;
+                string? pstate = full!.Length > 3 && full[3].StartsWith("P") ? full[3] : null;
+                return (temp, Num(full, 1), Num(full, 2), pstate);
+            }
+        }
+
+        var basic = QueryNvidia(BasicFields);
+        if (Num(basic, 0) is { } basicTemp)
+        {
+            _nvidiaFailStreak = 0;
+            // Only give up on the extra fields once they fail twice in a row while
+            // the plain query works, not over one slow call.
+            if (!_nvidiaBasicOnly && ++_extendedMisses >= 2) _nvidiaBasicOnly = true;
+            return (basicTemp, Num(basic, 1), null, null);
+        }
+
+        if (++_nvidiaFailStreak >= 3) _nvidiaMissing = true; // no NVIDIA GPU answering
+        return (null, null, null, null);
+    }
+
+    private static string[]? QueryNvidia(string fields)
+    {
         try
         {
-            var psi = new ProcessStartInfo("nvidia-smi", "--query-gpu=temperature.gpu,fan.speed,power.draw,pstate --format=csv,noheader,nounits")
+            var psi = new ProcessStartInfo("nvidia-smi", $"--query-gpu={fields} --format=csv,noheader,nounits")
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -342,22 +382,28 @@ internal static class Reference
                 CreateNoWindow = true
             };
             using var p = Process.Start(psi)!;
-            string line = p.StandardOutput.ReadLine() ?? "";
-            if (!p.WaitForExit(3000)) { try { p.Kill(); } catch { } }
-            var parts = line.Split(',');
-            double? temp = parts.Length > 0 && double.TryParse(parts[0].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var t) ? t : null;
-            double? fan = parts.Length > 1 && double.TryParse(parts[1].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var f) ? f : null;
-            double? power = parts.Length > 2 && double.TryParse(parts[2].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var w) ? w : null;
-            string? pstate = parts.Length > 3 && parts[3].Trim().StartsWith("P") ? parts[3].Trim() : null;
-            if (temp == null) _nvidiaMissing = true;
-            return (temp, fan, power, pstate);
+            var read = p.StandardOutput.ReadLineAsync();
+            if (!read.Wait(3000))
+            {
+                try { p.Kill(); } catch { }
+                return null;
+            }
+            p.WaitForExit(1000);
+            return (read.Result ?? "").Split(',').Select(x => x.Trim()).ToArray();
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            _nvidiaMissing = true; // not installed
+            return null;
         }
         catch
         {
-            _nvidiaMissing = true;
-            return (null, null, null, null);
+            return null;
         }
     }
+
+    private static double? Num(string[]? parts, int i) =>
+        parts != null && parts.Length > i && double.TryParse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : null;
 
     public static double? AcpiTemp()
     {
