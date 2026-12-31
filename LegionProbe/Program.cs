@@ -26,7 +26,7 @@ internal static class Program
         if (args.Length > 0 && args[0].Equals("wmi", StringComparison.OrdinalIgnoreCase))
         {
             // Quick read-only check of the WMI fan interface; no EC access.
-            var classes = SystemInfo.WmiAll(@"root\WMI", "meta_class", "__CLASS", "__CLASS LIKE 'LENOVO%'");
+            var classes = SystemInfo.LenovoWmiClasses();
             var info = new Dictionary<string, object?> { ["lenovo_wmi_classes"] = classes, ["wmi_fan"] = WmiFanInfo.Collect(classes) };
             string json = System.Text.Json.JsonSerializer.Serialize(info, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
             Console.WriteLine(json);

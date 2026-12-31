@@ -407,7 +407,7 @@ internal static class SystemInfo
         d["ec_chip_id"] = ok1 && ok2 ? $"0x{id1:X2}{id2:X2}" : "read failed";
         d["app_gen_guess"] = ECUtils.DetectLegionGen();
 
-        var lenovoClasses = WmiAll(@"root\WMI", "meta_class", "__CLASS", "__CLASS LIKE 'LENOVO%'");
+        var lenovoClasses = LenovoWmiClasses();
         d["lenovo_wmi_classes"] = lenovoClasses;
         bool gameZone = lenovoClasses.Contains("LENOVO_GAMEZONE_DATA");
         d["gamezone_wmi"] = gameZone;
@@ -421,6 +421,27 @@ internal static class SystemInfo
     {
         var all = WmiAll(scope, cls, prop);
         return all.Count > 0 ? all[0] : "";
+    }
+
+    /// <summary>
+    /// Lenovo's WMI classes in root\WMI. WMI schema queries don't support LIKE (it
+    /// silently returns nothing), so list every class and filter by name.
+    /// </summary>
+    internal static List<string> LenovoWmiClasses()
+    {
+        var list = new List<string>();
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(@"root\WMI", "SELECT * FROM meta_class");
+            foreach (ManagementBaseObject o in searcher.Get())
+            {
+                string? name = o.SystemProperties["__CLASS"]?.Value?.ToString();
+                if (name != null && name.StartsWith("LENOVO", StringComparison.OrdinalIgnoreCase)) list.Add(name);
+            }
+        }
+        catch { }
+        list.Sort(StringComparer.Ordinal);
+        return list;
     }
 
     internal static List<string> WmiAll(string scope, string cls, string prop, string? where = null)

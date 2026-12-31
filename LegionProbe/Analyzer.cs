@@ -129,6 +129,13 @@ internal static class Analyzer
             sb.AppendLine($"LENOVO_FAN_METHOD: {Bool("fan_method_class")}   LENOVO_FAN_TABLE_DATA: {Bool("fan_table_data_class")} ({tables} entries, {tenPoint} with 10 points)");
             sb.AppendLine($"Smart fan version: {(smartFan < 0 ? "n/a" : smartFan)}   Legion Zone version: {(zone < 0 ? "n/a" : zone)}   Custom mode: {custom}");
             bool versionOk = smartFan is >= 4 and <= 7 || zone is >= 1 and <= 4;
+            bool denied = wf.EnumerateObject().Any(p => p.Value.ValueKind == System.Text.Json.JsonValueKind.String &&
+                                                        p.Value.GetString()!.StartsWith("error: AccessDenied"));
+            if (denied && !(custom && versionOk))
+            {
+                sb.AppendLine("=> Windows denied some of the WMI calls, so this can't tell yet. Run it again from an Administrator terminal.");
+                return;
+            }
             sb.AppendLine(custom && versionOk && tenPoint >= 2
                 ? "=> Custom fan curves through WMI look available on this model (levels 0-10 at the firmware's 10 temperatures)."
                 : "=> No WMI fan-curve support detected; EC fan tables (Gen 5/6 style) are the only route.");

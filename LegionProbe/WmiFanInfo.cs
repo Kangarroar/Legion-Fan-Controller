@@ -99,13 +99,18 @@ internal static class WmiFanInfo
         }
         catch (AggregateException ex) when (ex.InnerException != null)
         {
-            return $"error: {ex.InnerException.GetType().Name}: {ex.InnerException.Message}".Trim();
+            return Error(ex.InnerException);
         }
         catch (Exception ex)
         {
-            return $"error: {ex.GetType().Name}: {ex.Message}".Trim();
+            return Error(ex);
         }
     }
+
+    // WMI's status code (AccessDenied, NotSupported...) reads the same in every Windows language.
+    private static string Error(Exception ex) => ex is ManagementException me
+        ? $"error: {me.ErrorCode}: {me.Message}".Trim()
+        : $"error: {ex.GetType().Name}: {ex.Message}".Trim();
 
     // JSON-friendly values: numbers stay numbers, arrays become lists.
     private static object? Plain(object? v) => v switch
