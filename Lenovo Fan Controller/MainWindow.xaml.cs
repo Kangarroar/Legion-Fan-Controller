@@ -1617,7 +1617,33 @@ namespace Lenovo_Fan_Controller
                     _isSwitchingProfile = false;
                     _watchdogMismatchStreak = 0;
                 }
+                await RecheckAfterModeChangeAsync(newProfile);
             });
+        }
+
+        /// <summary>
+        /// The firmware loads its own table for a new power mode a few seconds after the
+        /// switch, sometimes after our curve went in (seen 2-6 s after Fn+Q on a 16ACH6H).
+        /// Check once a bit later and put the curve back right away instead of waiting
+        /// for two watchdog misses.
+        /// </summary>
+        private async Task RecheckAfterModeChangeAsync(string profile)
+        {
+            await Task.Delay(5000);
+            if (_isExiting || _isSwitchingProfile || profile != currentProfile || _appliedFan1Rpm == null || _ecWritesBlocked
+                || !SettingsManager.GetCurveWatchdog())
+                return;
+            try
+            {
+                if (TableMatchesApplied(out bool ioFailed) || ioFailed)
+                    return; // matches, or let the watchdog deal with a read failure
+                Logger.Info($"Mode change: firmware replaced the curve for '{profile}' after it was applied; re-applying");
+                ApplyActiveCurve();
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("Mode change re-check failed", ex);
+            }
         }
 
         private string GetConfigPath(string profile)
@@ -2072,6 +2098,9 @@ hst_temps_ramp_down : 28 48 53 63 68";
             _appliedCpuRampUp = ECWriter.PadValues(cpuRampUp, 10, 0x7F).Take(tempSlots).ToArray();
             _lastApplyWasRestore = isRestore;
             _watchdogMismatchStreak = 0;
+            // A fresh write (Fn+Q, profile switch, save) starts over: a later mismatch is the
+            // firmware replacing this table, not the watchdog's own re-apply failing to stick.
+            _watchdogJustReapplied = false;
 
             Logger.Info($"Applied fan curve for '{currentProfile}' (gen {legionGeneration}, {cpuCurvePoints.Count} points{(isRestore ? ", restore" : "")})");
             return true;
@@ -3196,6 +3225,8 @@ hst_temps_ramp_down : {string.Join(" ", currentConfig.HstTempsRampDown)}";
                     _watchdogMismatchStreak = 0;
                     SetLoadingState(false);
                 }
+                if (currentProfile == newProfile)
+                    await RecheckAfterModeChangeAsync(newProfile);
             }
         }
 
